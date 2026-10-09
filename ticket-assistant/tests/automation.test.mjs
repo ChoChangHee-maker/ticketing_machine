@@ -6,7 +6,7 @@ import { defaultPreferences } from '../shared/model.mjs';
 
 const configFor = (selected = ['melon']) => ({
   ...defaultPreferences(), selected, date: '2099-10-17', time: '19:00', zones: 'A구역',
-  urls: Object.fromEntries(selected.map(id => [id, id === 'melon' ? 'https://ticket.melon.com/performance' : 'https://ticket.yes24.com/performance'])),
+  urls: Object.fromEntries(selected.map(id => [id, id === 'melon' ? 'https://ticket.melon.com/performance' : id === 'nol' ? 'https://nol.yanolja.com/ticket/products/26013995' : 'https://ticket.yes24.com/performance'])),
   profiles: Object.fromEntries(selected.map(id => [id, { date: '#date', time: '#time', entry: '#entry', zone: '#zone', seat: '#seat' }])),
 });
 const seatData = (number = 1) => ({ index: number - 1, label: 'A구역 3열 ' + number + '번', zone: 'A구역', row: '3', number: String(number), selected: false, disabled: false, visible: true });
@@ -45,7 +45,7 @@ function fixture(id = 'melon') {
       return locator;
     },
   };
-  page.address = id === 'melon' ? 'https://ticket.melon.com/performance' : 'https://ticket.yes24.com/performance';
+  page.address = id === 'melon' ? 'https://ticket.melon.com/performance' : id === 'nol' ? 'https://nol.yanolja.com/ticket/products/26013995' : 'https://ticket.yes24.com/performance';
   page.url = () => page.address;
   page.frames = () => [frame];
   page.isClosed = () => state.closed;
@@ -307,6 +307,27 @@ test('예약 실행은 공연 페이지에서 날짜와 회차를 미리 선택�
   await runner.task;
   assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
   assert.equal(fixtures.melon.state.loads, 1);
+});
+
+test('예약 실행의 NOL은 준비 화면을 미리 열고 정각에 활성 예매하기를 누른다', async () => {
+  const { runner, fixtures } = setup(['nol']);
+  const at = Date.now() + 2500;
+  const scheduledAt = new Date(at + 9 * 3600000).toISOString().slice(0, 19);
+  await runner.start({ ...configFor(['nol']), scheduledAt });
+  const deadline = Date.now() + 1000;
+  while (runner.state.jobs.nol?.status !== 'armed' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(runner.state.jobs.nol.status, 'armed');
+  assert.deepEqual(fixtures.nol.state.clicks, ['#entry']);
+  await runner.task;
+  assert.deepEqual(fixtures.nol.state.clicks, ['#entry', '#entry']);
+  assert.equal(fixtures.nol.state.loads, 1);
+  assert.equal(runner.state.status, 'waiting');
+  assert.equal(runner.state.jobs.nol.status, 'waiting');
+  assert.deepEqual(runner.state.jobs.nol.resumeSteps, ['date', 'time', 'zone']);
+  assert.match(runner.state.jobs.nol.message, /눌렀습니다/);
+  await runner.resume('nol', { runId: runner.state.runId, phase: 'zone' });
+  await runner.task;
+  assert.deepEqual(fixtures.nol.state.clicks, ['#entry', '#entry', '#zone', '#seat']);
 });
 
 test('미리 선택할 수 없던 회차는 오픈 시각에 공연 페이지만 한 번 갱신해 다시 찾는다', async () => {

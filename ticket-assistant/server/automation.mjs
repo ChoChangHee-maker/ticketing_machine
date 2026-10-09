@@ -111,7 +111,9 @@ export class Runner {
       const prepareAt = Math.max(Date.now(), at - this.prepareAheadMs);
       while (Date.now() < prepareAt) { this.guard(generation); await wait(Math.min(250, prepareAt - Date.now())); }
       this.guard(generation);
-      await Promise.allSettled(config.selected.map(id => this.runProvider(id, config, generation, false, { stopBefore: 'entry', prepareUntil: at })));
+      await Promise.allSettled(config.selected.map(id => id === 'nol'
+        ? this.runProvider(id, config, generation, false, { nolPrewarm: true, prepareUntil: at })
+        : this.runProvider(id, config, generation, false, { stopBefore: 'entry', prepareUntil: at })));
       this.guard(generation);
       this.state.status = 'scheduled';
     }
@@ -121,6 +123,9 @@ export class Runner {
     await Promise.allSettled(config.selected.map(async id => {
       const context = this.contexts.get(id);
       const canResume = Boolean(context && this.pages(id).length);
+      if (scheduled && id === 'nol' && canResume && context.nolReady) {
+        return this.runProvider(id, config, generation, true, { nolOpening: true, openingDeadline: at + this.openingWaitMs });
+      }
       if (scheduled && id === 'melon' && canResume && context.phases[0] === 'date') {
         if (this.state.jobs[id]?.blockedBy) return;
         return this.runMelonOpening(id, config, generation, at);
@@ -393,7 +398,7 @@ export class Runner {
     throw new Error('조건에 맞는 좌석을 읽지 못했습니다. 좌석이 없거나 화면 연결이 필요합니다. 캔버스 좌석도는 직접 선택해주세요.');
   }
 
-  async runProvider(id, config, generation, resume = false, { stopBefore = '', prepareUntil = Infinity, openingDeadline = Infinity } = {}) {
+  async runProvider(id, config, generation, resume = false, { stopBefore = '', prepareUntil = Infinity, openingDeadline = Infinity, nolPrewarm = false, nolOpening = false } = {}) {
     const session = this.browsers.sessions.get(id);
     const profile = config.profiles[id] || {};
     let context = this.contexts.get(id);
@@ -412,7 +417,13 @@ export class Runner {
         this.jobPages.set(id, pages);
         this.guard(generation, id);
         this.update(id, 'opening', '설정한 공연 상세 페이지를 엽니다.', { requestKey: mapKey(config.urls[id], config.date, config.time) });
-        context = { index: 0, phases: profile.order === 'entry-first' ? ['entry', 'date', 'time', 'zone'] : ['date', 'time', 'entry', 'zone'] };
+        context = {
+          index: 0,
+          nolPrewarm: Boolean(nolPrewarm),
+          nolOpening: false,
+          nolReady: false,
+          phases: nolPrewarm ? ['entry'] : profile.order === 'entry-first' ? ['entry', 'date', 'time', 'zone'] : ['date', 'time', 'entry', 'zone'],
+        };
         this.contexts.set(id, context);
         const response = await page.goto(config.urls[id], { waitUntil: 'domcontentloaded', timeout: 30000 });
         if (response && response.status() >= 400) throw new Error('공연 페이지가 HTTP ' + response.status() + ' 응답을 반환했습니다. 공연 주소와 티켓처 접속 상태를 확인해주세요.');
@@ -433,6 +444,12 @@ export class Runner {
       for (; context.index < context.phases.length; context.index++) {
         const phase = context.phases[context.index];
         this.guard(generation, id);
+        if (nolOpening && context.nolReady) {
+          context.nolReady = false;
+          context.nolOpening = true;
+          context.index = 0;
+          context.phases = ['entry'];
+        }
         if (phase === stopBefore) {
           context.prepared = true;
           this.update(id, 'armed', '공연 페이지에서 날짜와 회차를 선택했습니다. 지정 시각에 예매하기부터 진행합니다.', { phase, canResume: false, blockedBy: null, preparedAt: new Date().toISOString() });
@@ -459,6 +476,32 @@ export class Runner {
               if (phase === 'entry') context.entryAttempted = true;
             },
           });
+          if (context.nolPrewarm && phase === 'entry') {
+            context.nolPrewarm = false;
+            context.nolReady = true;
+            context.prepared = true;
+            context.index = 0;
+            this.update(id, 'armed', 'NOL 예매 준비 화면을 열었습니다. 지정 시각에 활성화되는 예매하기를 누릅니다.', {
+              phase: 'entry',
+              canResume: false,
+              blockedBy: null,
+              preparedAt: new Date().toISOString(),
+            });
+            return;
+          }
+          if (context.nolOpening && phase === 'entry') {
+            context.nolOpening = false;
+            context.phases = ['date', 'time', 'entry', 'zone'];
+            context.index = 0;
+            this.update(id, 'waiting', 'NOL 예매 준비 화면의 예매하기를 눌렀습니다. 다음 단계부터 이어가세요.', {
+              phase: 'date',
+              canResume: true,
+              resumeSteps: ['date', 'time', 'zone'],
+              blockedBy: null,
+              entryClickedAt: new Date().toISOString(),
+            });
+            return;
+          }
         }
       }
     } catch (error) {
