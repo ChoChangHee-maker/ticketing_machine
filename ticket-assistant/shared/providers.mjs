@@ -19,6 +19,13 @@ export function allowedUrl(value, provider, includeAuth = false) {
   } catch { return false; }
 }
 
+export function isNolGateUrl(value) {
+  try {
+    const url = new URL(value);
+    return allowedUrl(value, getProvider('nol')) && url.hostname === 'tickets.interpark.com' && /^\/gates\/ticket\/\d+\/?$/.test(url.pathname) && !url.hash;
+  } catch { return false; }
+}
+
 export function allowedBookingUrl(value, provider, includeAuth = false) {
   try {
     const url = new URL(value);

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Runner } from '../server/automation.mjs';
 import { defaultPreferences } from '../shared/model.mjs';
+import { validatePreferences } from '../shared/model.mjs';
+import { fakeNolClock } from './helpers/nol-clock.mjs';
 
 const configFor = (selected = ['melon']) => ({
   ...defaultPreferences(), selected, date: '2099-10-17', time: '19:00', zones: 'A구역',
@@ -10,6 +12,14 @@ const configFor = (selected = ['melon']) => ({
   profiles: Object.fromEntries(selected.map(id => [id, { date: '#date', time: '#time', entry: '#entry', zone: '#zone', seat: '#seat' }])),
 });
 const seatData = (number = 1) => ({ index: number - 1, label: 'A구역 3열 ' + number + '번', zone: 'A구역', row: '3', number: String(number), selected: false, disabled: false, visible: true });
+
+test('NOL 오픈 게이트는 날짜·회차·좌석 없이 예약 시각만 요구한다', () => {
+  const gate = { ...defaultPreferences(), selected: ['nol'], urls: { nol: 'https://tickets.interpark.com/gates/ticket/26014431?bc=61776&pc=26000116&ps=&pass_code=' }, scheduledAt: '2099-10-21T14:00' };
+  assert.equal(validatePreferences(gate, true).time, '');
+  assert.equal(validatePreferences({ ...gate, sessionMode: 'opening' }, true).time, '');
+  assert.throws(() => validatePreferences({ ...gate, scheduledAt: '' }, true), /오픈 시각/);
+  assert.throws(() => validatePreferences({ ...gate, selected: ['nol', 'melon'], urls: { ...gate.urls, melon: 'https://ticket.melon.com/performance' } }, true), /단일 선택/);
+});
 
 // These fixtures exercise the runner without launching or controlling a browser.
 function fixture(id = 'melon') {
@@ -62,7 +72,7 @@ function setup(ids = ['melon']) {
     sessions: new Map(ids.map(id => [id, fixtures[id].session])),
     check: async (id, options) => { checks.push({ id, options }); return { status: 'verified' }; },
   };
-  const runner = new Runner(browsers, () => {}, { elementWaitMs: 20, pollMs: 1, afterClickMs: 0, openingRefreshMs: 5, openingWaitMs: 1500, openingProbeMs: 20 });
+  const runner = new Runner(browsers, () => {}, { elementWaitMs: 20, pollMs: 1, afterClickMs: 0, openingRefreshMs: 5, openingWaitMs: 1500, openingProbeMs: 20, nolClock: fakeNolClock() });
   return { runner, fixtures, checks };
 }
 

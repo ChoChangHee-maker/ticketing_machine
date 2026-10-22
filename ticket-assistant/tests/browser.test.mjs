@@ -66,6 +66,20 @@ test('페이지를 방금 갱신한 경우에만 제한된 유효 시간 안에�
   assert.equal(current.loads, 1);
 });
 
+test('NOL 로그인 재확인은 열려 있는 예매 게이트 탭을 갱신하지 않는다', async () => {
+  const gate = page({}, 'https://tickets.interpark.com/gates/ticket/26014431?bc=61776');
+  const account = page({ sessionAuthenticated: true, trusted: true }, 'about:blank');
+  const pages = [gate];
+  const { manager, session } = managerFor(pages, 'nol');
+  session.verificationPage = gate;
+  session.observedPage = gate;
+  session.freshAt = Date.now();
+  session.context.newPage = async () => { pages.push(account); return account; };
+  assert.equal((await manager.check('nol', { fresh: true, maxAgeMs: 30000, preservePage: gate })).status, 'unknown');
+  assert.equal(gate.loads, 0);
+  assert.equal(account.loads, 1);
+});
+
 test('확인 도중 닫힌 세션을 뒤늦은 성공 응답이 덮어쓰지 않는다', async () => {
   let release;
   const current = page({});

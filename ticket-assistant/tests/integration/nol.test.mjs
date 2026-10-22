@@ -5,6 +5,7 @@ import { Runner } from '../../server/automation.mjs';
 import { nolDateLabel, nolSelectors, parseNolPerformanceText, revealNolDate } from '../../server/nol.mjs';
 import { defaultPreferences } from '../../shared/model.mjs';
 import { readPerformanceSchedule } from '../../server/schedule.mjs';
+import { fakeNolClock } from '../helpers/nol-clock.mjs';
 
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -105,4 +106,57 @@ test('Runner가 NOL 날짜와 회차를 선택한 뒤 예매와 좌석 단계로
     assert.equal(runner.state.jobs.nol.status, 'selected');
     assert.deepEqual(await booking.evaluate(() => window.clicks), ['next', 'date', 'matinee', 'entry', 'seat']);
   });
+});
+
+test('NOL 오픈 게이트에서는 비활성 버튼을 기다렸다가 한 번만 클릭하고 멈춘다', async () => {
+  const context = await browser.newContext();
+  const gate = 'https://tickets.interpark.com/gates/ticket/26014431?bc=61776&pc=26000116&ps=&pass_code=';
+  let loads = 0;
+  await context.route('https://tickets.interpark.com/gates/ticket/**', route => {
+    loads++;
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><meta charset="utf-8">
+      <h1>예매는 오픈 시간부터 가능해요</h1>
+      <button disabled>10/21 14:00 예매하기</button>
+      <script>window.clicks = 0; const button = document.querySelector('button'); button.onclick = () => window.clicks++; setTimeout(() => button.disabled = false, 1800);</script>` });
+  });
+  try {
+    const browsers = { sessions: new Map([['nol', { context, suspended: false }]]), check: async () => ({ status: 'verified' }) };
+    const runner = new Runner(browsers, () => {}, { prepareAheadMs: 3000, openingWaitMs: 2500, elementWaitMs: 100, pollMs: 20, afterClickMs: 0, nolClock: fakeNolClock(), networkObservationMs: 20 });
+    const scheduledAt = new Date(Date.now() + 1500 + 9 * 3600000).toISOString().slice(0, 19);
+    await runner.start({ ...defaultPreferences(), selected: ['nol'], urls: { nol: gate }, scheduledAt });
+    await runner.task;
+    const page = runner.pages('nol')[0];
+    assert.equal(runner.state.status, 'clicked');
+    assert.equal(runner.state.jobs.nol.status, 'clicked');
+    assert.equal(await page.evaluate(() => window.clicks), 1);
+    assert.equal(loads, 1);
+  } finally { await context.close(); }
+});
+
+test('이미 열린 NOL 게이트 탭은 다시 열거나 새로고침하지 않는다', async () => {
+  const context = await browser.newContext();
+  const gate = 'https://tickets.interpark.com/gates/ticket/26014431?bc=61776&pc=26000116&ps=&pass_code=';
+  let loads = 0;
+  await context.route('https://tickets.interpark.com/gates/ticket/**', route => {
+    loads++;
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><meta charset="utf-8"><button disabled>10/21 14:00 예매하기</button><script>window.clicks=0;setTimeout(()=>document.querySelector("button").disabled=false,900);document.querySelector("button").onclick=()=>window.clicks++</script>' });
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(gate);
+    const checks = [];
+    const records = [];
+    const browsers = { sessions: new Map([['nol', { context, suspended: false }]]), check: async (_id, options) => { checks.push(options); return { status: 'verified' }; } };
+    const runner = new Runner(browsers, () => {}, { prepareAheadMs: 3000, openingWaitMs: 2500, pollMs: 20, afterClickMs: 0, recordNolTiming: async row => records.push(row), nolClock: fakeNolClock(), networkObservationMs: 20 });
+    const scheduledAt = new Date(Date.now() + 1500 + 9 * 3600000).toISOString().slice(0, 19);
+    await runner.start({ ...defaultPreferences(), selected: ['nol'], urls: { nol: gate }, scheduledAt });
+    await runner.task;
+    assert.equal(runner.pages('nol')[0], page);
+    assert.equal(loads, 1);
+    assert.ok(checks.every(options => options.preservePage === page));
+    assert.equal(await page.evaluate(() => window.clicks), 1);
+    assert.equal(records.at(-1).event, 'clicked');
+    assert.equal(records.at(-1).trusted, true);
+    assert.ok(runner.state.jobs.nol.timing.clickedAt >= runner.state.jobs.nol.timing.enabledAt);
+  } finally { await context.close(); }
 });

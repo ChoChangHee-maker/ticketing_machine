@@ -7,8 +7,12 @@ import { loadPreferences, savePreferences } from './store.mjs';
 import { ACTIVE_RUN_STATES } from '../shared/model.mjs';
 import { API_REVISION } from '../shared/app-version.mjs';
 import { inspectPerformance } from './performance-inspector.mjs';
+import { inspectNolGate, openNolGate, captureNolGate } from './nol-gate.mjs';
+import { saveNolTiming, readNolTimings } from './nol-timing.mjs';
+import { NolClock } from './nol-clock.mjs';
+import { NOL_DIAGNOSTICS_REVISION } from '../shared/nol-diagnostics.mjs';
 
-export function createApp({ browsers: suppliedBrowsers, load = loadPreferences, save = savePreferences, inspect = inspectPerformance } = {}) {
+export function createApp({ browsers: suppliedBrowsers, load = loadPreferences, save = savePreferences, inspect = inspectPerformance, recordNolTiming, loadNolTimings, nolClock = new NolClock() } = {}) {
   const app = express();
   const token = randomBytes(32).toString('hex');
   const logs = [];
@@ -24,7 +28,8 @@ export function createApp({ browsers: suppliedBrowsers, load = loadPreferences, 
     if (logs.length > 200) logs.shift();
   };
   const browsers = suppliedBrowsers || new BrowserManager({ emit });
-  const runner = new Runner(browsers, emit);
+  const runner = new Runner(browsers, emit, { recordNolTiming: recordNolTiming || (suppliedBrowsers ? async () => {} : saveNolTiming), nolClock });
+  const timingHistory = loadNolTimings || (suppliedBrowsers ? async () => [] : readNolTimings);
   app.disable('x-powered-by');
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -48,6 +53,22 @@ export function createApp({ browsers: suppliedBrowsers, load = loadPreferences, 
     res.json({ token, providers: PROVIDERS, settings, settingsError, revision: API_REVISION, capabilities: { seatMaps: true, venueMaps: true, schedules: true } });
   });
   app.get('/api/status', (_req, res) => res.json({ logins: browsers.snapshot(), run: runner.snapshot(), logs }));
+  app.get('/api/nol/timings', async (_req, res) => res.json({ entries: await timingHistory(), diagnosticsRevision: NOL_DIAGNOSTICS_REVISION }));
+  app.get('/api/nol/clock', (_req, res) => res.json(nolClock.snapshot()));
+  app.post('/api/nol/clock/sync', async (_req, res) => {
+    if (ACTIVE_RUN_STATES.includes(runner.state.status)) return res.status(409).json({ error: '예약 실행 중에는 자동 보정값을 사용합니다. 수동 재동기화는 실행을 중지한 뒤 가능합니다.' });
+    res.json(await nolClock.sync({ force: true }));
+  });
+  app.get('/api/providers/nol/gate', async (req, res) => {
+    res.json(await inspectNolGate(browsers.sessions.get('nol')?.context, req.query.url));
+  });
+  app.get('/api/providers/nol/gate/image', async (req, res) => {
+    res.type('png').send(await captureNolGate(browsers.sessions.get('nol')?.context, req.query.url));
+  });
+  app.post('/api/providers/nol/gate/open', async (req, res) => {
+    if (['validating', 'running', 'stopping'].includes(runner.state.status) || runner.state.jobs.nol?.status === 'clicked') return res.status(409).json({ error: '현재 실행 단계에서는 게이트를 다시 열 수 없습니다.' });
+    res.json(await openNolGate(browsers.sessions.get('nol')?.context, req.body?.url));
+  });
   app.post('/api/settings', async (req, res) => { res.json(await save(req.body)); });
   app.post('/api/providers/:id/open', async (req, res) => {
     getProvider(req.params.id);

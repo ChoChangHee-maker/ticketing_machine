@@ -242,11 +242,11 @@ export class BrowserManager {
     getProvider(id);
     const pending = this.checking.get(id);
     if (pending) {
-      if ((!options.fresh || pending.fresh) && (!options.settle || pending.settle)) return pending.task;
+      if ((!options.fresh || pending.fresh) && (!options.settle || pending.settle) && (!options.preservePage || pending.preservePage === options.preservePage)) return pending.task;
       await pending.task;
       return this.check(id, options);
     }
-    const entry = { fresh: Boolean(options.fresh), settle: Boolean(options.fresh || options.settle) };
+    const entry = { fresh: Boolean(options.fresh), settle: Boolean(options.fresh || options.settle), preservePage: options.preservePage || null };
     entry.task = this.checkInternal(id, options).finally(() => {
       if (this.checking.get(id) === entry) this.checking.delete(id);
     });
@@ -254,12 +254,13 @@ export class BrowserManager {
     return entry.task;
   }
 
-  async checkInternal(id, { fresh = false, maxAgeMs = 0, settle = false } = {}) {
+  async checkInternal(id, { fresh = false, maxAgeMs = 0, settle = false, preservePage = null } = {}) {
     const provider = getProvider(id);
     const session = this.sessions.get(id);
     if (!session) return this.states.get(id) || { status: 'idle', detail: '티켓처를 선택해주세요.' };
     const commit = patch => this.sessions.get(id) === session ? this.setState(id, patch) : this.states.get(id);
     const pages = session.context.pages().filter(p => !p.isClosed());
+    const protectedPage = id === 'nol' && pages.includes(preservePage) ? preservePage : null;
     if (!pages.length) return commit({ status: 'closed', detail: '열린 티켓처 창이 없습니다.' });
     try {
       if (session.observedPage?.isClosed()) {
@@ -269,11 +270,11 @@ export class BrowserManager {
       }
       let page = session.observedPage || pages.at(-1);
       const recent = session.verificationPage === page && session.freshAt && Date.now() - session.freshAt <= maxAgeMs;
-      const refresh = session.refreshNeeded || (fresh && !recent);
+      const refresh = session.refreshNeeded || (fresh && (!recent || page === protectedPage));
       if (refresh) {
         commit({ status: 'checking', detail: '공식 사이트를 새로 열어 로그인 유효 여부를 확인합니다.' });
         if (provider.id === 'nol') session.nolAuthentication = null;
-        page = session.verificationPage && !session.verificationPage.isClosed() ? session.verificationPage : pages.find(p => p.url() === 'about:blank') || await session.context.newPage();
+        page = session.verificationPage && !session.verificationPage.isClosed() && session.verificationPage !== protectedPage ? session.verificationPage : pages.find(p => p !== protectedPage && p.url() === 'about:blank') || await session.context.newPage();
         session.verificationPage = page;
         session.observedPage = page;
         session.freshAt = null;

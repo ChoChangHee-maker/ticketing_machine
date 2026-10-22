@@ -1,4 +1,4 @@
-import { getProvider, allowedUrl } from './providers.mjs';
+import { getProvider, allowedUrl, isNolGateUrl } from './providers.mjs';
 import { matchingPreference, validateSeatPreferences, seatKey } from './seat-map.mjs';
 import { getVenue } from './venues.mjs';
 
@@ -41,20 +41,26 @@ export function validatePreferences(input, forRun = false, { preview = false } =
     if (!/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value) || !Number.isFinite(instant) || new Date(instant + 9 * 3600000).toISOString().slice(0, 19) !== value) throw new Error('예약 실행 시간을 확인해주세요.');
   }
   result.seatPreferences = validateSeatPreferences(input.seatPreferences);
-  if (forRun && (!selected.length || !result.date || !result.time)) throw new Error('티켓처, 관람 날짜, 회차를 설정해주세요.');
-  if (forRun && result.sessionMode === 'opening') {
+  const gateMode = selected.length === 1 && selected[0] === 'nol' && isNolGateUrl(result.urls.nol);
+  if (forRun && isNolGateUrl(result.urls.nol) && !gateMode) throw new Error('NOL 오픈 게이트는 NOL 티켓 단일 선택으로 실행해주세요.');
+  if (forRun && gateMode && preview) throw new Error('NOL 오픈 게이트에서는 좌석도 미리보기를 사용할 수 없습니다.');
+  if (forRun && gateMode && !result.scheduledAt) throw new Error('NOL 오픈 게이트의 예매 오픈 시각을 예약 실행에 입력해주세요.');
+  if (forRun && (!selected.length || (!gateMode && (!result.date || !result.time)))) throw new Error('티켓처, 관람 날짜, 회차를 설정해주세요.');
+  if (forRun && result.sessionMode === 'opening' && !gateMode) {
     if (selected.length !== 1 || selected[0] !== 'melon') throw new Error('오픈 전 회차 직접 입력은 멜론티켓 단일 선택에서 사용할 수 있습니다.');
     if (!result.scheduledAt) throw new Error('오픈 전 준비에는 티켓 오픈 시각을 예약 실행에 입력해주세요.');
     if (input.profiles?.melon?.order === 'entry-first') throw new Error('멜론 오픈 전 준비는 날짜 → 회차 → 예매하기 순서로 설정해주세요.');
   }
-  if (forRun && !preview) for (const id of selected) {
+  if (forRun && !preview && !gateMode) for (const id of selected) {
     const preference = matchingPreference(result, id);
     if (result.seatPreferences[id] && !preference) throw new Error(getProvider(id).name + ': 공연이나 회차가 바뀌었습니다. 해당 공연의 좌석도에서 선호 좌석을 다시 선택해주세요.');
     if (preference && preference.seats.length < quantity) throw new Error(getProvider(id).name + ': 예매 매수 이상의 선호 좌석을 선택해주세요.');
     if (!preference && !splitPreferences(result.zones).length) throw new Error(getProvider(id).name + ': 좌석도에서 선호 좌석을 선택하거나 선호 구역을 입력해주세요.');
   }
-  if (forRun && new Date(result.date + 'T' + result.time + ':00+09:00') <= new Date()) throw new Error('이미 지난 관람 회차입니다.');
-  if (forRun && result.scheduledAt && Date.parse(result.scheduledAt + '+09:00') <= Date.now()) throw new Error('예약 실행 시간은 현재보다 나중으로 설정해주세요.');
+  if (forRun && !gateMode && new Date(result.date + 'T' + result.time + ':00+09:00') <= new Date()) throw new Error('이미 지난 관람 회차입니다.');
+  // NOL single-provider schedules are checked against its calibrated response
+  // clock by Runner, not against the PC clock in this shared UI validator.
+  if (forRun && result.scheduledAt && !(selected.length === 1 && selected[0] === 'nol') && Date.parse(result.scheduledAt + '+09:00') <= Date.now()) throw new Error('예약 실행 시간은 현재보다 나중으로 설정해주세요.');
   if (record(input.profiles)) for (const [id, profile] of Object.entries(input.profiles)) {
     getProvider(id);
     result.profiles[id] = validateProfile(profile);

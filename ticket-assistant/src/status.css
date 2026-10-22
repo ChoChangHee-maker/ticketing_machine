@@ -2,3 +2,28 @@
 .login-state.restricted {
   color: #c27168;
 }
+
+.nol-gate-status { margin-bottom: 20px; }
+.nol-gate-status .panel-heading { margin-bottom: 12px; }
+.nol-gate-status .gate-state { font-size: 16px; }
+.nol-gate-status.gate-ok .gate-state { color: #35824c; }
+.nol-gate-status.gate-attention .gate-state { color: #a27038; }
+.nol-gate-status p { margin: 8px 0 14px; line-height: 1.7; }
+.nol-gate-status dl { display: grid; gap: 9px; margin: 14px 0 0; }
+.nol-gate-status dl > div { display: flex; gap: 14px; font-size: 12px; }
+.nol-gate-status dt { min-width: 95px; color: var(--muted); }
+.nol-gate-status dd { margin: 0; overflow-wrap: anywhere; }
+.nol-timing-history { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
+.nol-timing-history summary { cursor: pointer; }
+.nol-timing-history dl { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.nol-clock-status { margin: 14px 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface, #f8fafc); overflow-wrap: anywhere; }
+.nol-clock-status small { display: block; color: var(--muted); line-height: 1.6; }
+.nol-clock-status .button { margin-top: 10px; }
+.nol-diagnostics { margin: 14px 0 22px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.nol-diagnostics h3 { margin: 0 0 10px; font-size: 14px; }
+.nol-diagnostics p { font-size: 12px; overflow-wrap: anywhere; }
+.nol-diagnostic-table { max-width: 100%; overflow-x: auto; margin: 12px 0; }
+.nol-diagnostic-table table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.nol-diagnostic-table caption { text-align: left; margin-bottom: 8px; color: var(--muted); }
+.nol-diagnostic-table th, .nol-diagnostic-table td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; min-width: 85px; }
+.nol-diagnostic-table th:first-child, .nol-diagnostic-table td:first-child { min-width: 160px; }

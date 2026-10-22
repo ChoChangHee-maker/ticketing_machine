@@ -1,10 +1,13 @@
-import { allowedUrl, allowedBookingUrl, getProvider } from '../shared/providers.mjs';
+import { allowedUrl, allowedBookingUrl, getProvider, isNolGateUrl } from '../shared/providers.mjs';
 import { validatePreferences, chooseSeats, parseSeat, splitPreferences, ACTIVE_RUN_STATES, PHASE_LABELS } from '../shared/model.mjs';
 import { inspectLoginPage } from './browser.mjs';
 import { melonSelectors, revealMelonDate } from './melon.mjs';
 import { nolSelectors, revealNolDate } from './nol.mjs';
 import { matchingPreference, mapKey, seatKey } from '../shared/seat-map.mjs';
 import { readPerformanceInfo } from './performance-info.mjs';
+import { clickNolRepeatedEntry, NOL_REPEAT_INTERVAL_MS } from './nol-repeat.mjs';
+import { NolClock } from './nol-clock.mjs';
+import { observeNolNetwork } from './nol-network.mjs';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const escapeValue = value => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
@@ -29,8 +32,10 @@ export function readSeatElements(elements) {
 }
 
 export class Runner {
-  constructor(browsers, emit = () => {}, { elementWaitMs = 6000, pollMs = 200, afterClickMs = 350, prepareAheadMs = 5 * 60 * 1000, openingWaitMs = 60000, openingProbeMs = 300, openingRefreshMs = 2000, openingMaxRefreshes = 10 } = {}) {
+  constructor(browsers, emit = () => {}, { elementWaitMs = 6000, pollMs = 200, afterClickMs = 350, prepareAheadMs = 5 * 60 * 1000, openingWaitMs = 60000, openingProbeMs = 300, openingRefreshMs = 2000, openingMaxRefreshes = 10, recordNolTiming = async () => {}, nolClock = new NolClock(), networkObservationMs = 2500 } = {}) {
     Object.assign(this, { browsers, emit, elementWaitMs, pollMs, afterClickMs, prepareAheadMs, openingWaitMs, openingProbeMs, openingRefreshMs, openingMaxRefreshes });
+    this.recordNolTiming = recordNolTiming;
+    Object.assign(this, { nolClock, networkObservationMs });
     this.state = { status: 'idle', jobs: {}, winner: null, runId: 0 };
     this.stopped = false;
     this.generation = 0;
@@ -40,6 +45,18 @@ export class Runner {
     this.seatMaps = new Map();
   }
   snapshot() { return this.state; }
+  usesNolClock() { return this.config?.selected.length === 1 && this.config.selected[0] === 'nol' && Boolean(this.config.scheduledAt); }
+  now() { return this.usesNolClock() ? this.nolClock.now() : Date.now(); }
+  localDeadline(at) { return Number.isFinite(at) && this.usesNolClock() ? Date.now() + at - this.now() : at; }
+  async waitForSchedule(at, generation, id, intervalMs = 100) {
+    for (;;) {
+      this.guard(generation, id);
+      if (this.usesNolClock() && this.nolClock.ageMs() > 60000 && (this.nolClock.ageMs() > 120000 || at - this.nolClock.now() > 15000)) await this.nolClock.sync({ force: true });
+      const remaining = at - this.now();
+      if (remaining <= 0) return;
+      await wait(Math.min(intervalMs, remaining));
+    }
+  }
   update(id, status, message, extra = {}) {
     this.state.jobs[id] = { ...this.state.jobs[id], status, message, ...extra };
     this.emit({ type: 'progress', provider: id, status, message, ...extra });
@@ -69,10 +86,18 @@ export class Runner {
     this.jobPages.clear();
     this.state = { status: 'validating', jobs: {}, winner: null, runId: generation, mode: preview ? 'map' : 'booking' };
     try {
+      if (this.usesNolClock()) {
+        await this.nolClock.sync();
+        this.guard(generation);
+        if (Date.parse(config.scheduledAt + '+09:00') <= this.nolClock.now()) throw new Error('예약 실행 시간은 NOL 응답 기준 현재 시각보다 나중으로 설정해주세요.');
+        this.state.timeBasis = 'nol-http-date';
+        this.state.clock = this.nolClock.snapshot();
+      }
       for (const id of config.selected) {
         this.guard(generation);
         this.update(id, 'checking', '실행 전 공식 사이트의 로그인 상태를 다시 확인합니다.');
-        const login = await this.browsers.check(id, { fresh: true, maxAgeMs: 30000 });
+        const gatePage = id === 'nol' && isNolGateUrl(config.urls.nol) ? this.browsers.sessions.get(id)?.context.pages?.().find(p => !p.isClosed() && isNolGateUrl(p.url()) && new URL(p.url()).pathname === new URL(config.urls.nol).pathname) : null;
+        const login = await this.browsers.check(id, { fresh: true, maxAgeMs: 30000, preservePage: gatePage });
         this.guard(generation);
         if (login?.status !== 'verified') {
           this.update(id, 'attention', '로그인 연결에서 로그인 상태를 확인해주세요.');
@@ -93,7 +118,7 @@ export class Runner {
   }
 
   finish() {
-    this.state.status = this.stopped ? 'stopped' : this.state.winner ? 'review' : Object.values(this.state.jobs).some(job => job.canResume) ? 'waiting' : this.state.mode === 'map' && Object.values(this.state.jobs).every(job => job.status === 'mapped') ? 'prepared' : 'attention';
+    this.state.status = this.stopped ? 'stopped' : this.state.winner ? 'review' : Object.values(this.state.jobs).some(job => job.canResume) ? 'waiting' : Object.values(this.state.jobs).length && Object.values(this.state.jobs).every(job => job.status === 'clicked') ? 'clicked' : this.state.mode === 'map' && Object.values(this.state.jobs).every(job => job.status === 'mapped') ? 'prepared' : 'attention';
     if (this.stopped) for (const [id, job] of Object.entries(this.state.jobs)) {
       if (!['selected', 'review', 'attention', 'stopped'].includes(job.status)) this.update(id, 'stopped', '실행을 중지했습니다. 현재 예매창은 유지됩니다.', { canResume: false });
     }
@@ -105,26 +130,31 @@ export class Runner {
 
   async execute(config, generation) {
     const at = config.scheduledAt ? Date.parse(config.scheduledAt + '+09:00') : Date.now();
-    const scheduled = at > Date.now();
+    if (config.selected.length === 1 && isNolGateUrl(config.urls.nol)) {
+      await this.runNolGate(config, generation, at);
+      this.finish();
+      return;
+    }
+    const scheduled = at > this.now();
     for (const id of config.selected) this.update(id, scheduled ? 'scheduled' : 'ready', scheduled ? '공연 화면을 미리 준비할 시간까지 대기합니다. (한국 시간)' : '예매 화면을 준비합니다.');
     if (scheduled) {
-      const prepareAt = Math.max(Date.now(), at - this.prepareAheadMs);
-      while (Date.now() < prepareAt) { this.guard(generation); await wait(Math.min(250, prepareAt - Date.now())); }
+      const prepareAt = Math.max(this.now(), at - this.prepareAheadMs);
+      await this.waitForSchedule(prepareAt, generation, undefined, 250);
       this.guard(generation);
       await Promise.allSettled(config.selected.map(id => id === 'nol'
-        ? this.runProvider(id, config, generation, false, { nolPrewarm: true, prepareUntil: at })
+        ? this.runProvider(id, config, generation, false, { nolPrewarm: true, prepareUntil: this.localDeadline(at) })
         : this.runProvider(id, config, generation, false, { stopBefore: 'entry', prepareUntil: at })));
       this.guard(generation);
       this.state.status = 'scheduled';
     }
-    while (Date.now() < at) { this.guard(generation); await wait(Math.min(100, at - Date.now())); }
+    await this.waitForSchedule(at, generation);
     this.guard(generation);
     this.state.status = 'running';
     await Promise.allSettled(config.selected.map(async id => {
       const context = this.contexts.get(id);
       const canResume = Boolean(context && this.pages(id).length);
       if (scheduled && id === 'nol' && canResume && context.nolReady) {
-        return this.runProvider(id, config, generation, true, { nolOpening: true, openingDeadline: at + this.openingWaitMs });
+        return this.runProvider(id, config, generation, true, { nolOpening: true, openingDeadline: this.localDeadline(at + this.openingWaitMs) });
       }
       if (scheduled && id === 'melon' && canResume && context.phases[0] === 'date') {
         if (this.state.jobs[id]?.blockedBy) return;
@@ -145,6 +175,69 @@ export class Runner {
       return this.runProvider(id, config, generation, canResume);
     }));
     this.finish();
+  }
+
+  async runNolGate(config, generation, at) {
+    const id = 'nol';
+    const session = this.browsers.sessions.get(id);
+    const address = config.urls.nol;
+    const record = async (event, timing = {}) => {
+      try { await this.recordNolTiming({ event, runId: generation, productId: new URL(address).pathname.split('/').filter(Boolean).at(-1), scheduledAt: at, ...timing }); }
+      catch { this.emit({ type: 'log', provider: id, message: 'NOL 클릭 시간 기록을 파일에 저장하지 못했습니다. 실행 기록의 현재 측정값을 확인해주세요.' }); }
+    };
+    let network;
+    try {
+      this.update(id, 'scheduled', '오픈 5분 전 NOL 예매 게이트를 열기 위해 대기합니다.', { canResume: false });
+      await this.waitForSchedule(at - this.prepareAheadMs, generation, id);
+      this.guard(generation, id);
+      const existing = session?.context.pages?.().filter(p => !p.isClosed() && isNolGateUrl(p.url()) && new URL(p.url()).pathname === new URL(address).pathname) || [];
+      if (existing.length > 1) throw new Error('같은 NOL 게이트 탭이 여러 개입니다. 사용할 탭 하나만 남겨주세요.');
+      if (!session || (await this.browsers.check(id, { fresh: true, maxAgeMs: 30000, preservePage: existing[0] }))?.status !== 'verified') throw new Error('NOL 로그인이 만료되었거나 확인되지 않습니다. 다시 로그인해주세요.');
+      this.guard(generation, id);
+      session.suspended = true;
+      const page = existing[0] || await session.context.newPage();
+      const pages = new Set();
+      const track = opened => { pages.add(opened); opened.on('popup', track); };
+      track(page);
+      this.jobPages.set(id, pages);
+      this.update(id, 'opening', existing[0] ? '이미 열린 NOL 예매 게이트를 사용합니다.' : 'NOL 예매 오픈 게이트를 엽니다.', { canResume: false });
+      const response = existing[0] ? null : await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      this.guard(generation, id);
+      if (response && response.status() >= 400) throw new Error('NOL 게이트가 HTTP ' + response.status() + ' 응답을 반환했습니다.');
+      if (!isNolGateUrl(page.url()) || new URL(page.url()).pathname !== new URL(address).pathname) throw new Error('다른 화면으로 이동했습니다. 현재 NOL 화면을 확인해주세요.');
+      if (/정상적인 접근이 아닙니다|처음부터 다시 시작해주세요/.test((await page.locator('body').innerText().catch(() => '')).slice(0, 500))) throw new Error('이 게이트 주소는 새 탭 직접 접속이 거부됩니다. NOL 연결 브라우저에서 공연 상세의 예매하기를 눌러 게이트를 열어두세요.');
+      await this.checkBlockers(id, generation);
+      const gateUnchanged = () => {
+        this.guard(generation, id);
+        if (this.pages(id)[0] !== page || !isNolGateUrl(page.url()) || new URL(page.url()).pathname !== new URL(address).pathname) throw new Error('NOL 게이트가 이동하여 추가 클릭을 멈췄습니다. 현재 화면을 확인해주세요.');
+      };
+      this.update(id, 'armed', '정상 게이트를 유지합니다. NOL 응답 시각 기준으로 클릭 구간을 준비합니다.', { canResume: false, targetAt: at, clock: this.nolClock.snapshot() });
+      await this.waitForSchedule(at - 15000, generation, id);
+      await this.nolClock.sync({ force: true });
+      gateUnchanged();
+      const clock = this.nolClock.freeze();
+      network = observeNolNetwork(page, { observationMs: this.networkObservationMs });
+      const timing = await clickNolRepeatedEntry({
+        page, address, scheduledAt: at, clock, deadline: at + this.openingWaitMs, guard: gateUnchanged,
+        onArmed: observerArmedAt => {
+          this.update(id, 'armed', 'NOL 응답 시각 기준 예약 5초 전부터 10초간 반복 입력을 준비합니다.', { canResume: false, preparedAt: new Date(observerArmedAt).toISOString(), targetAt: at, clock: clock.snapshot() });
+          void record('armed', { observerArmedAt });
+        },
+        onReady: () => {
+          network.begin();
+          this.state.status = 'running';
+          this.update(id, 'entry', `${NOL_REPEAT_INTERVAL_MS}ms 목표 간격으로 예매 버튼에 반복 입력 중입니다. 첫 유효 클릭에서 멈춥니다.`, { canResume: false });
+        },
+      });
+      this.update(id, 'clicked', '예매하기 클릭 완료 · 후속 요청과 대기열 문구를 읽기 전용으로 측정 중입니다.', { canResume: false, timing, clickedAt: timing.clickedAt ? new Date(timing.clickedAt).toISOString() : null });
+      try { timing.network = await network.finish(timing, () => this.guard(generation, id)); }
+      catch { /* A closed browser/stop must never retry the booking click. */ }
+      await record('clicked', timing);
+      this.update(id, this.stopped ? 'stopped' : 'clicked', 'NOL 게이트의 예매하기를 한 번 클릭했습니다. 열린 예매 화면에서 직접 진행해주세요.', { canResume: false, timing, clickedAt: timing.clickedAt ? new Date(timing.clickedAt).toISOString() : null });
+    } catch (error) {
+      await record('failed', { ...error.timing, failureCode: this.stopped ? 'NOL_ENTRY_CANCELLED' : error.code || 'NOL_ENTRY_UNCONFIRMED' });
+      this.update(id, this.stopped ? 'stopped' : 'attention', error.message, { canResume: false, blockedBy: error.blockedBy || null, timing: error.timing });
+    } finally { network?.close(); if (session) session.suspended = false; }
   }
 
   async runMelonOpening(id, config, generation, at) {
@@ -246,8 +339,8 @@ export class Runner {
     if (!allowedBookingUrl(page.url(), provider)) throw new Error('공식 예매 화면으로 돌아온 뒤 이어갈 단계를 선택해주세요.');
   }
 
-  async clickOne(id, selectors, generation, optional = false, beforeSearch = null, { until = Infinity, beforeClick = () => {} } = {}) {
-    const deadline = Math.min(until, Date.now() + (optional ? Math.min(1000, this.elementWaitMs) : this.elementWaitMs));
+  async clickOne(id, selectors, generation, optional = false, beforeSearch = null, { until = Infinity, beforeClick = () => {}, waitMs = this.elementWaitMs, pollMs = this.pollMs } = {}) {
+    const deadline = Math.min(until, Date.now() + (optional ? Math.min(1000, waitMs) : waitMs));
     do {
       this.guard(generation, id);
       await this.checkBlockers(id, generation);
@@ -276,7 +369,7 @@ export class Runner {
         }
       }
       if (Date.now() >= deadline) break;
-      await wait(this.pollMs);
+      await wait(pollMs);
     } while (true);
     if (!optional) throw Object.assign(new Error('지정한 항목이 나타나지 않았습니다. 브라우저에서 직접 진행한 뒤 다음 단계부터 이어가세요.'), { code: 'TARGET_MISSING' });
     return false;

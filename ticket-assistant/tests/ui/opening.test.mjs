@@ -42,7 +42,9 @@ test('오픈 전 회차 없이 직접 입력·저장·예약 대기·중지를 P
     assert.equal(await page.getByRole('button', { name: '좌석 선택 실행', exact: true }).isEnabled(), false);
     await page.getByLabel('회차 입력 방식', { exact: true }).selectOption('opening');
     await page.getByLabel('관람 회차 직접 입력', { exact: true }).fill('19:30');
-    await page.getByLabel('예매 실행 시간 (한국 시간)', { exact: true }).fill(new Date(Date.now() + 9 * 3600000 + 25000).toISOString().slice(0, 19));
+    const openingAt = new Date(Date.now() + 9 * 3600000 + 25000).toISOString().slice(0, 19);
+    // Chromium normalizes zero seconds away in datetime-local values.
+    await page.getByLabel('예매 실행 시간 (한국 시간)', { exact: true }).fill(openingAt.endsWith(':00') ? openingAt.slice(0, 16) : openingAt);
     assert.equal(await page.getByRole('button', { name: '예약 실행 대기', exact: true }).isEnabled(), true);
     await page.getByRole('button', { name: '설정 저장', exact: true }).click();
     await page.getByText('이 PC에 예매 설정을 저장했습니다.').waitFor();
