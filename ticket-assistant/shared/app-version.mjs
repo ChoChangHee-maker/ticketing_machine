@@ -1,1 +1,1 @@
-export const API_REVISION = 'nol-cadence-16';
+export const API_REVISION = 'provider-scope-17';

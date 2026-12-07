@@ -130,7 +130,7 @@ export class Runner {
 
   async execute(config, generation) {
     const at = config.scheduledAt ? Date.parse(config.scheduledAt + '+09:00') : Date.now();
-    if (config.selected.length === 1 && isNolGateUrl(config.urls.nol)) {
+    if (config.selected.length === 1 && config.selected[0] === 'nol' && isNolGateUrl(config.urls.nol)) {
       await this.runNolGate(config, generation, at);
       this.finish();
       return;

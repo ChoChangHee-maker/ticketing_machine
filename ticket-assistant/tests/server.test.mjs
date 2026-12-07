@@ -44,6 +44,30 @@ test('설정을 저장하고 재시작 후 복원하며 손상된 파일을 조�
 });
 const runnable = () => ({ ...defaultPreferences(), selected: ['melon'], date: '2099-10-17', time: '19:00', zones: 'A구역', urls: { melon: 'https://ticket.melon.com/performance/index.htm?prodId=1' } });
 
+test('설정 수동 불러오기와 초기화는 인증을 검사하고 실행 중 저장·초기화를 막는다', async t => {
+  let saved = { ...defaultPreferences(), selected: ['nol'], title: '2026 플레이오프 1차전 삼성 vs KIA' };
+  const runtime = createApp({ browsers: { snapshot: () => ({}), close: async () => {} }, load: async () => saved, save: async value => (saved = value) });
+  const server = runtime.app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(async () => { runtime.runner.state.status = 'idle'; await runtime.close(); await new Promise(resolve => server.close(resolve)); });
+  const base = 'http://127.0.0.1:' + server.address().port + '/api';
+  const { token } = await fetch(base + '/bootstrap').then(response => response.json());
+  assert.equal((await fetch(base + '/settings')).status, 403);
+  assert.equal((await fetch(base + '/settings/reset', { method: 'POST' })).status, 403);
+  const headers = { 'x-ticket-token': token, 'content-type': 'application/json' };
+  assert.equal((await fetch(base + '/settings', { headers }).then(response => response.json())).title, saved.title);
+  for (const status of ['validating', 'scheduled', 'running', 'waiting', 'stopping']) {
+    runtime.runner.state.status = status;
+    assert.equal((await fetch(base + '/settings/reset', { method: 'POST', headers })).status, 409, status);
+    assert.equal((await fetch(base + '/settings', { method: 'POST', headers, body: '{}' })).status, 409, status);
+  }
+  assert.equal(saved.title, '2026 플레이오프 1차전 삼성 vs KIA');
+  runtime.runner.state.status = 'idle';
+  const reset = await fetch(base + '/settings/reset', { method: 'POST', headers }).then(response => response.json());
+  assert.deepEqual(reset, defaultPreferences());
+  assert.deepEqual(saved, defaultPreferences());
+});
+
 test('좌석도 API도 토큰·출처를 검사하며 준비 요청만 미리보기 모드를 사용한다', async t => {
   const runtime = createApp({ browsers: { sessions: new Map(), snapshot: () => ({}), close: async () => {} } });
   const server = runtime.app.listen(0, '127.0.0.1');

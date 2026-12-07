@@ -31,8 +31,9 @@ export default function App() {
   const inspectionUrls = useRef({});
   const manualVenueUrls = useRef({});
   const scheduleRequests = useRef({});
+  const configurationEpoch = useRef(0);
   const requestBusy = useRef(new Set());
-  const active = Boolean(busy.run) || ACTIVE_RUN_STATES.includes(status.run.status);
+  const active = Boolean(busy.run || busy.restore || busy.reset) || ACTIVE_RUN_STATES.includes(status.run.status);
   const checkingLocked = busy.run || ['validating', 'running', 'scheduled', 'stopping'].includes(status.run.status);
   const selected = PROVIDERS.filter(p => config.selected.includes(p.id));
   const gateMode = selected.length === 1 && selected[0].id === 'nol' && isNolGateUrl(config.urls.nol);
@@ -55,7 +56,7 @@ export default function App() {
   const connecting = selected.some(p => busy[p.id]);
   const ready = configured && verified.length === selected.length && connected && !active && !connecting && !schedulePending;
   const runLabel = RUN_LABELS[busy.run && !ACTIVE_RUN_STATES.includes(status.run.status) ? 'validating' : status.run.status] || status.run.status;
-  const runBlocker = !connected ? '로컬 프로그램에 연결한 뒤 실행할 수 있습니다.' : active ? '' : configurationError || (schedulePending ? '진행 중인 회차 확인을 마칠 때까지 기다려주세요.' : connecting ? '티켓처 연결 확인을 마칠 때까지 기다려주세요.' : verified.length !== selected.length ? '로그인 연결에서 선택한 티켓처의 로그인을 확인해주세요.' : '');
+  const runBlocker = !connected ? '로컬 프로그램에 연결한 뒤 실행할 수 있습니다.' : active ? '이미 실행 중인 작업이 있습니다. 실행 기록을 확인하거나 실행 중지 후 다시 설정해주세요.' : configurationError || (schedulePending ? '진행 중인 회차 확인을 마칠 때까지 기다려주세요.' : connecting ? '티켓처 연결 확인을 마칠 때까지 기다려주세요.' : verified.length !== selected.length ? '로그인 연결에서 선택한 티켓처의 로그인을 확인해주세요.' : '');
   const zones = splitPreferences(config.zones);
   const venueMapsAvailable = serverRevision === API_REVISION;
 
@@ -76,7 +77,8 @@ export default function App() {
         if (disposed) return;
         token.current = result.token;
         setServerRevision(result.revision || 'legacy');
-        if (result.settings) setConfig(result.settings);
+        // Always start with a blank draft. Loading yesterday's provider and
+        // performance silently can change what the user is preparing today.
         if (result.settingsError) setMessage({ type: 'error', text: result.settingsError });
         setConnected(true);
         await poll();
@@ -123,10 +125,28 @@ export default function App() {
   function toggleProvider(id) {
     if (active || !connected) return;
     const removing = config.selected.includes(id);
-    patch({ selected: removing ? config.selected.filter(p => p !== id) : multi ? [...config.selected, id] : [id] });
+    const next = removing ? config.selected.filter(p => p !== id) : multi ? [...config.selected, id] : [id];
+    patch({ selected: next, title: '', sessionMode: next.length === 1 && next[0] === 'melon' ? config.sessionMode : 'official' });
     if (!removing) connect(id);
   }
   const save = () => action('save', async () => { await api('/settings', config); setMessage({ type: 'success', text: '이 PC에 예매 설정을 저장했습니다.' }); });
+  function applyConfiguration(value) {
+    configurationEpoch.current++;
+    inspectionUrls.current = {};
+    manualVenueUrls.current = {};
+    scheduleRequests.current = {};
+    setPerformanceInfo({});
+    setPerformanceSchedules({});
+    setConfig(value);
+  }
+  const restoreSettings = () => action('restore', async () => {
+    applyConfiguration(await api('/settings'));
+    setMessage({ type: 'success', text: '저장된 예매 설정을 불러왔습니다. 티켓처·공연·예약 시간을 다시 확인해주세요.' });
+  });
+  const resetSettings = () => action('reset', async () => {
+    applyConfiguration(await api('/settings/reset', {}));
+    setMessage({ type: 'success', text: '공연·티켓처·좌석·예약 설정을 초기화했습니다. 로그인 정보는 삭제하지 않았습니다.' });
+  });
   const start = () => action('run', async () => { setMessage(null); setTab('logs'); const run = await api('/run', config); setStatus(prev => ({ ...prev, run })); });
   const resume = (id, phase) => action(id, async () => { const run = await api('/providers/' + id + '/resume', { runId: status.run.runId, phase }); setStatus(prev => ({ ...prev, run })); });
   const stop = () => action('stop', async () => { await api('/stop', {}); setMessage({ type: 'success', text: '중지를 요청했습니다. 현재 화면과 로그인은 유지됩니다.' }); });
@@ -142,7 +162,7 @@ export default function App() {
       if (previous.urls[id] === value) return previous;
       const seatPreferences = { ...previous.seatPreferences };
       delete seatPreferences[id];
-      return { ...previous, time: '', urls: { ...previous.urls, [id]: value }, venues: { ...previous.venues, [id]: '' }, seatPreferences };
+      return { ...previous, title: '', time: '', urls: { ...previous.urls, [id]: value }, venues: { ...previous.venues, [id]: '' }, seatPreferences };
     });
   }
   function changeDate(date) {
@@ -167,20 +187,22 @@ export default function App() {
   }
   const inspectVenue = (id, address = config.urls[id]) => {
     const expectedUrl = address.trim();
+    const epoch = configurationEpoch.current;
     if (id === 'nol' && isNolGateUrl(expectedUrl)) return;
     inspectionUrls.current[id] = expectedUrl;
     return action('inspect-' + id, async () => {
     setMessage(null);
     const result = await api('/providers/' + id + '/performance/inspect', { url: expectedUrl });
-    if (inspectionUrls.current[id] !== expectedUrl) return;
+    if (configurationEpoch.current !== epoch || inspectionUrls.current[id] !== expectedUrl) return;
     setPerformanceInfo(previous => ({ ...previous, [id]: result }));
     if (result.venueId && manualVenueUrls.current[id] !== expectedUrl) changeVenue(id, result.venueId, false);
-    if (result.title) setConfig(previous => previous.title ? previous : { ...previous, title: result.title });
+    if (result.title) setConfig(previous => previous.title || !previous.selected.includes(id) || previous.urls[id]?.trim() !== expectedUrl ? previous : { ...previous, title: result.title });
     });
   };
 
   async function loadSchedule(provider, url, date, force = false) {
     const key = `${url}|${date}`;
+    const epoch = configurationEpoch.current;
     const busyKey = 'schedule-' + provider.id;
     if ((!force && scheduleRequests.current[provider.id] === key) || requestBusy.current.has(busyKey)) return;
     scheduleRequests.current[provider.id] = key;
@@ -189,9 +211,9 @@ export default function App() {
     setPerformanceSchedules(previous => ({ ...previous, [provider.id]: { provider: provider.id, url, date, sessions: [], loading: true } }));
     try {
       const result = await api('/providers/' + provider.id + '/performance/schedule', { url, date });
-      if (scheduleRequests.current[provider.id] === key) setPerformanceSchedules(previous => ({ ...previous, [provider.id]: result }));
+      if (configurationEpoch.current === epoch && scheduleRequests.current[provider.id] === key) setPerformanceSchedules(previous => ({ ...previous, [provider.id]: result }));
     } catch (error) {
-      if (scheduleRequests.current[provider.id] === key) setPerformanceSchedules(previous => ({ ...previous, [provider.id]: { provider: provider.id, url, date, sessions: [], error: error.message } }));
+      if (configurationEpoch.current === epoch && scheduleRequests.current[provider.id] === key) setPerformanceSchedules(previous => ({ ...previous, [provider.id]: { provider: provider.id, url, date, sessions: [], error: error.message } }));
     } finally {
       requestBusy.current.delete(busyKey);
       setBusy(previous => ({ ...previous, [busyKey]: false }));
@@ -212,7 +234,7 @@ export default function App() {
     if (!connected || active || !config.date || openingMode || gateMode) return undefined;
     const timer = setTimeout(() => { loadSchedules(); }, 350);
     return () => clearTimeout(timer);
-  }, [connected, active, config.date, scheduleTargetKey, openingMode, gateMode]);
+  }, [connected, active, config.date, scheduleTargetKey, openingMode, gateMode, schedulePending]);
 
   function loginCard(provider) {
     const info = status.logins[provider.id] || { status: 'idle', detail: '연결하면 공식 사이트에서 로그인 상태를 확인합니다.' };
@@ -227,6 +249,7 @@ export default function App() {
     <aside className="sidebar"><a className="brand" href="#" onClick={e => { e.preventDefault(); setTab('prepare'); }}><span className="brand-icon"><Ticket size={23} strokeWidth={1.7} /></span><span>TICKET<span className="brand-light">PILOT</span><small>나의 티켓팅 도우미</small></span></a><div className="workspace-label">MY WORKSPACE</div><nav aria-label="프로그램 메뉴">{MENU.map(({ id, label, icon: Icon }) => <button key={id} className={'nav-item ' + (tab === id ? 'active' : '')} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}><Icon size={18} />{label}{id === 'login' && <span>{verified.length}/{selected.length}</span>}{tab === id && <ChevronRight size={14} className="nav-arrow" />}</button>)}</nav><div className="sidebar-note"><Layers3 size={20} /><strong>여러 티켓처를, 한 곳에서.</strong><p>원하는 공연의 예매 조건을<br />미리 준비해두세요.</p><span>5개 티켓처 연결</span></div><div className="local-info"><span className={'connection-dot ' + (connected ? 'online' : '')} /><div><strong>{connected ? '내 PC에 연결됨' : '프로그램 연결 중'}</strong><small>로그인 세션은 이 PC에 저장</small></div></div></aside>
     <div className="workspace"><header className="topbar"><div><span>내 작업 공간</span><ChevronRight size={13} /><b>{MENU.find(m => m.id === tab).label}</b></div><div className="clock"><Clock3 size={14} /><span>{timeOf(now)}</span><small>KST · PC 시계</small></div></header>
       <main><div className="page-heading"><div><p className="overline">READY FOR YOUR NEXT TICKET</p><h1>{tab === 'prepare' ? '예매를 준비해볼까요?' : tab === 'login' ? '티켓처 로그인 연결' : tab === 'profiles' ? '공연별 화면 연결' : '티켓팅 실행 기록'}</h1><p>{tab === 'prepare' ? '티켓처부터 원하는 좌석까지, 한 번에 설정하세요.' : tab === 'login' ? '공식 티켓처에서 로그인한 상태를 직접 확인합니다.' : tab === 'profiles' ? '실제 공연 페이지에 맞춰 날짜·회차·좌석 항목을 연결합니다.' : '실제 실행 단계와 확인이 필요한 내용을 보여드립니다.'}</p></div><button className="button secondary save-button" disabled={!connected || busy.save || active} onClick={save}>{busy.save ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />} 설정 저장</button></div>
+      <div className="draft-settings"><p>시작할 때 이전 공연을 자동 복원하지 않습니다. 저장한 설정은 직접 불러오세요.</p><div><button className="button secondary" disabled={!connected || active || busy.save} onClick={restoreSettings}>저장 설정 불러오기</button><button className="button ghost" disabled={!connected || active || busy.save} onClick={resetSettings}>설정 초기화</button></div></div>
       {message && <div className={'notice ' + message.type} role={message.type === 'error' ? 'alert' : 'status'}>{message.type === 'success' ? <CheckCircle2 size={17} /> : <CircleHelp size={17} />}<span>{message.text}</span><button aria-label="알림 닫기" onClick={() => setMessage(null)}><X size={15} /></button></div>}
       {!connected && <div className="notice error" role="alert">로컬 프로그램에 연결되지 않았습니다. 실행 창을 확인해주세요.</div>}
       {gateMode && <NolGateStatus url={config.urls.nol} api={api} connected={connected} runStatus={status.run.status} scheduledAt={config.scheduledAt} />}
@@ -241,7 +264,7 @@ export default function App() {
         <label className="toggle-row"><span><strong>연석만 선택</strong><small>선호 좌석 중 같은 구역·같은 열의 연속된 좌석을 선택합니다.</small></span><input className="switch-input" type="checkbox" checked={config.adjacent} onChange={e => patch({ adjacent: e.target.checked })} /><span className={'switch ' + (config.adjacent ? 'on' : '')} aria-hidden="true" /></label>
         <details className="manual-seat-settings"><summary>기존 구역·열 직접 입력</summary><p className="subtle-note">좌석도에서 선택한 티켓처는 해당 선호 좌석만 사용합니다. 직접 입력으로 돌아가려면 아래 버튼으로 좌석도 선택을 해제하세요.</p><button type="button" className="button ghost" onClick={() => patch({ seatPreferences: {} })}>좌석도 선택 해제 · 직접 입력 사용</button><label className="field">선호 구역<textarea rows={2} value={config.zones} onChange={e => patch({ zones: e.target.value })} placeholder="공식 좌석도에 표시된 구역명" /></label><label className="field">선호 열<input value={config.rows} onChange={e => patch({ rows: e.target.value })} placeholder="예: 3, 4, 5" /></label></details></fieldset>
       </section>}
-      <section className="panel scheduling"><div className="section-label"><Clock3 size={18} /><h2>예약 실행</h2><span className="optional">{gateMode ? '필수' : '선택'}</span></div><label className="field"><span className="sr-only">예매 실행 시간 (한국 시간)</span><input type="datetime-local" step="1" disabled={active} value={config.scheduledAt} onChange={e => patch({ scheduledAt: e.target.value })} /></label><p>{gateMode ? 'NOL 예매 오픈 시각(한국 시간)을 입력하세요. 5분 전에 이미 열린 게이트 화면을 확인하고, 오픈 시각부터 활성 예매하기 버튼을 최대 60초 동안 확인해 한 번만 클릭합니다. 페이지를 새로고침하거나 날짜·좌석을 선택하지 않습니다.' : '티켓 오픈 시각을 입력하세요. 5분 전에 공연 페이지를 준비하고, 날짜·회차가 아직 없으면 오픈 대기로 유지합니다. 멜론은 정각부터 화면을 재확인하며 최대 60초·10회까지, 2초 이상 간격으로 갱신합니다. 비워두면 즉시 실행합니다.'}</p></section></div>
+      <section className="panel scheduling"><div className="section-label"><Clock3 size={18} /><h2>예약 실행</h2><span className="optional">{gateMode ? '필수' : '선택'}</span></div><label className="field"><span className="sr-only">예매 실행 시간 (한국 시간)</span><input type="datetime-local" step="1" disabled={active} value={config.scheduledAt} onChange={e => patch({ scheduledAt: e.target.value })} /></label><p>{gateMode ? 'NOL 예매 오픈 시각(한국 시간)을 입력하세요. 5분 전에 이미 열린 게이트 화면을 확인하고, 예매하기 버튼이 활성화되면 한 번만 클릭합니다. 페이지를 새로고침하거나 날짜·좌석을 선택하지 않습니다.' : '티켓 오픈 시각을 입력하세요. 5분 전에 공연 페이지를 준비하고, 날짜·회차가 아직 없으면 오픈 대기로 유지합니다. 멜론은 정각부터 화면을 재확인하며 최대 60초·10회까지, 2초 이상 간격으로 갱신합니다. 비워두면 즉시 실행합니다.'}</p></section></div>
       <aside className="summary-stack"><section className="panel summary-panel">
         <div className="summary-title"><span className="overline">YOUR TICKETING PLAN</span><Ticket size={20} /></div>
         <h2>준비한 예매 조건</h2>
@@ -249,8 +272,8 @@ export default function App() {
         {gateMode ? <dl><div><dt>티켓처</dt><dd>NOL 티켓</dd></div><div><dt>실행 대상</dt><dd>예매 오픈 게이트</dd></div><div><dt>오픈 시각</dt><dd>{config.scheduledAt ? config.scheduledAt.replace('T', ' ') + ' KST' : '선택 전'}</dd></div></dl>
           : <dl><div><dt>티켓처</dt><dd>{selected.length ? selected.map(p => p.name).join(', ') : '선택 전'}</dd></div><div><dt>관람 날짜</dt><dd>{config.date || '선택 전'}</dd></div><div><dt>회차</dt><dd>{config.time || '선택 전'}</dd></div><div><dt>좌석 수</dt><dd>{config.quantity}매 <span>{config.adjacent && config.quantity > 1 ? '· 연석' : ''}</span></dd></div><div><dt>선호 좌석</dt><dd>{selected.map(p => matchingPreference(config, p.id)?.seats.length ? p.name + ': ' + matchingPreference(config, p.id).seats.length + '석' : null).filter(Boolean).join(', ') || (zones.length ? zones.join(' → ') : '선택 전')}</dd></div></dl>}
         <div className="readiness"><div><span className={selected.length && verified.length === selected.length ? 'done' : ''}><Check size={12} /></span><p>티켓처 로그인 확인</p><b>{verified.length}/{selected.length}</b></div><div><span className={configured ? 'done' : ''}><Check size={12} /></span><p>{gateMode ? '게이트 URL · 오픈 시각 설정' : '공연 · 회차 · 구역 설정'}</p></div><div><span><Monitor size={11} /></span><p>실제 공연 화면 연결 확인</p></div></div>
-        <button className="button primary run-button" disabled={!ready || busy.run} onClick={start}>{busy.run ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}{gateMode ? 'NOL 게이트 예약 대기' : config.scheduledAt ? '예약 실행 대기' : '좌석 선택 실행'}<ArrowRight size={16} /></button>
-        {runBlocker && <p className="run-blocker" role="status">{runBlocker}</p>}
+        <button className="button primary run-button" aria-describedby={runBlocker ? 'run-blocker' : undefined} disabled={!ready || busy.run} onClick={start}>{busy.run ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}{gateMode ? 'NOL 게이트 예약 대기' : config.scheduledAt ? '예약 실행 대기' : '좌석 선택 실행'}<ArrowRight size={16} /></button>
+        {runBlocker && <p id="run-blocker" className="run-blocker" role="status">{runBlocker}</p>}
         {active && <button className="button stop-button" onClick={stop} disabled={busy.stop}><Pause size={14} /> 실행 중지</button>}
         <p className="run-note">{gateMode ? '게이트의 예매하기를 한 번 클릭한 뒤 멈춥니다.' : '좌석 선택 후 멈춥니다.'}<br />{gateMode ? '이후 예매 절차는 직접 진행해주세요.' : '선택 상태 확인과 결제는 직접 진행해주세요.'}</p>
       </section><section className="tip-panel"><CircleHelp size={18} /><div><h3>처음 사용하는 공연이라면</h3><p>예매 화면은 티켓처·공연마다 다릅니다. 자동으로 읽히지 않는 항목은 화면 연결이 필요합니다.</p><button onClick={() => setTab('profiles')}>화면 연결 설정 <ArrowRight size={13} /></button></div></section><section className="status-mini"><span className="overline">LIVE STATUS</span><div className="status-mini-title"><span className={'connection-dot ' + (active ? 'online' : '')} /><strong>{runLabel}</strong></div><p>{active ? '실행 기록에서 티켓처별 진행 상태를 확인하세요.' : '조건을 설정하고 로그인을 완료하면 시작할 수 있습니다.'}</p><button onClick={() => setTab('logs')}>실행 기록 보기 <ArrowRight size={13} /></button></section></aside></div>}

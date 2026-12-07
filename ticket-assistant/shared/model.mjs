@@ -11,6 +11,9 @@ export function validatePreferences(input, forRun = false, { preview = false } =
   if (!record(input)) throw new Error('올바른 설정을 입력해주세요.');
   const selected = Array.isArray(input.selected) ? [...new Set(input.selected)] : [];
   selected.forEach(getProvider);
+  // Drafts may contain settings for several providers. Only the selected
+  // providers belong to a run; inactive URLs/profiles must never affect it.
+  const providerScope = value => forRun && record(value) ? Object.fromEntries(Object.entries(value).filter(([id]) => selected.includes(id))) : value;
   const quantity = Number(input.quantity);
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 4) throw new Error('좌석 수는 1~4석으로 설정해주세요.');
   const result = { ...defaultPreferences(), selected, quantity, adjacent: input.adjacent !== false };
@@ -18,7 +21,7 @@ export function validatePreferences(input, forRun = false, { preview = false } =
   for (const key of ['title', 'date', 'time', 'zones', 'rows', 'scheduledAt']) {
     result[key] = typeof input[key] === 'string' ? input[key].trim().slice(0, 300) : '';
   }
-  const urlIds = new Set([...selected, ...Object.keys(record(input.urls) ? input.urls : {})]);
+  const urlIds = new Set([...selected, ...Object.keys(record(providerScope(input.urls)) ? providerScope(input.urls) : {})]);
   for (const id of urlIds) {
     getProvider(id);
     const url = typeof input.urls?.[id] === 'string' ? input.urls[id].trim() : '';
@@ -26,7 +29,7 @@ export function validatePreferences(input, forRun = false, { preview = false } =
     if (forRun && selected.includes(id) && !url) throw new Error(getProvider(id).name + '의 공연 상세 URL이 필요합니다.');
     result.urls[id] = url;
   }
-  if (record(input.venues)) for (const [id, venueId] of Object.entries(input.venues)) {
+  if (record(input.venues)) for (const [id, venueId] of Object.entries(providerScope(input.venues))) {
     getProvider(id);
     if (venueId) getVenue(venueId);
     result.venues[id] = venueId || '';
@@ -40,9 +43,9 @@ export function validatePreferences(input, forRun = false, { preview = false } =
     const instant = Date.parse(value + '+09:00');
     if (!/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value) || !Number.isFinite(instant) || new Date(instant + 9 * 3600000).toISOString().slice(0, 19) !== value) throw new Error('예약 실행 시간을 확인해주세요.');
   }
-  result.seatPreferences = validateSeatPreferences(input.seatPreferences);
+  result.seatPreferences = validateSeatPreferences(providerScope(input.seatPreferences));
   const gateMode = selected.length === 1 && selected[0] === 'nol' && isNolGateUrl(result.urls.nol);
-  if (forRun && isNolGateUrl(result.urls.nol) && !gateMode) throw new Error('NOL 오픈 게이트는 NOL 티켓 단일 선택으로 실행해주세요.');
+  if (forRun && selected.includes('nol') && isNolGateUrl(result.urls.nol) && !gateMode) throw new Error('NOL 오픈 게이트는 NOL 티켓 단일 선택으로 실행해주세요.');
   if (forRun && gateMode && preview) throw new Error('NOL 오픈 게이트에서는 좌석도 미리보기를 사용할 수 없습니다.');
   if (forRun && gateMode && !result.scheduledAt) throw new Error('NOL 오픈 게이트의 예매 오픈 시각을 예약 실행에 입력해주세요.');
   if (forRun && (!selected.length || (!gateMode && (!result.date || !result.time)))) throw new Error('티켓처, 관람 날짜, 회차를 설정해주세요.');
@@ -61,7 +64,7 @@ export function validatePreferences(input, forRun = false, { preview = false } =
   // NOL single-provider schedules are checked against its calibrated response
   // clock by Runner, not against the PC clock in this shared UI validator.
   if (forRun && result.scheduledAt && !(selected.length === 1 && selected[0] === 'nol') && Date.parse(result.scheduledAt + '+09:00') <= Date.now()) throw new Error('예약 실행 시간은 현재보다 나중으로 설정해주세요.');
-  if (record(input.profiles)) for (const [id, profile] of Object.entries(input.profiles)) {
+  if (record(input.profiles)) for (const [id, profile] of Object.entries(providerScope(input.profiles))) {
     getProvider(id);
     result.profiles[id] = validateProfile(profile);
   }

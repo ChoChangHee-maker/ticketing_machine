@@ -76,6 +76,19 @@ function setup(ids = ['melon']) {
   return { runner, fixtures, checks };
 }
 
+test('미선택 NOL 게이트가 저장돼 있어도 멜론 실행은 멜론 단계만 수행한다', async () => {
+  const { runner, fixtures, checks } = setup();
+  const config = configFor();
+  config.urls.nol = 'https://tickets.interpark.com/gates/ticket/26014431';
+  await runner.start(config);
+  await runner.task;
+  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.nol, undefined);
+  assert.equal(runner.config.urls.nol, undefined);
+  assert.ok(checks.every(check => check.id === 'melon'));
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
+});
+
 test('보안인증 창을 표시하고 인증 전 재개는 다시 대기하며 완료 후 같은 창에서 이어간다', async () => {
   const { runner, fixtures } = setup();
   const { state } = fixtures.melon;

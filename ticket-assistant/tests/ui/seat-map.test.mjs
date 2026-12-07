@@ -41,6 +41,7 @@ test('공연 주소에서 공연장을 찾아 기준 좌석을 선택·저장하
     await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
     page.setDefaultTimeout(10000);
     await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.getByRole('heading', { name: '공연장 좌석도에서 선택' }).waitFor();
     await page.waitForFunction(() => document.querySelector('select option[value="19:00"]'));
     assert.equal(await page.getByLabel('관람 회차', { exact: true }).evaluate(element => element.tagName), 'SELECT');
@@ -90,6 +91,7 @@ test('공연 주소에서 공연장을 찾아 기준 좌석을 선택·저장하
     await page.screenshot({ path: '.local/audit/venue-map-mobile.png' });
 
     await page.reload();
+    await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.provider-seat-map .chosen-seats'));
     assert.match(await page.locator('.provider-seat-map').first().locator('.chosen-seats').innerText(), /1석/);
     await page.getByLabel('관람 날짜', { exact: true }).fill('2099-10-18');

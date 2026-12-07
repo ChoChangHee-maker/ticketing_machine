@@ -53,6 +53,7 @@ test('실제 탭의 열림·비활성·활성·오류·닫힘을 읽고 프로�
     ui.on('pageerror', error => errors.push(error.message));
     await ui.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
     await ui.goto(origin);
+    await ui.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     const panel = ui.getByRole('region', { name: 'NOL 예매 게이트 상태' });
     await panel.getByText('비활성 · 오픈 대기', { exact: true }).waitFor();
     await panel.getByText(/0\.5초마다 확인/).waitFor();
@@ -98,6 +99,7 @@ test('실제 탭의 열림·비활성·활성·오류·닫힘을 읽고 프로�
     // silently claim the new collector is active; do not restart its queue.
     await ui.route('**/api/nol/timings', route => route.fulfill({ json: { entries, diagnosticsRevision: 0 } }));
     await ui.reload();
+    await ui.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await ui.getByText(/상세 수집기 업데이트 적용 대기/).waitFor();
     assert.deepEqual(errors, []);
   } finally {

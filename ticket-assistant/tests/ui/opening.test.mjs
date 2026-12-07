@@ -38,6 +38,7 @@ test('오픈 전 회차 없이 직접 입력·저장·예약 대기·중지를 P
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
     await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.getByText('아직 날짜 선택 화면이 열리지 않았습니다.', { exact: false }).waitFor();
     assert.equal(await page.getByRole('button', { name: '좌석 선택 실행', exact: true }).isEnabled(), false);
     await page.getByLabel('회차 입력 방식', { exact: true }).selectOption('opening');
@@ -59,6 +60,7 @@ test('오픈 전 회차 없이 직접 입력·저장·예약 대기·중지를 P
     await page.screenshot({ path: '.local/audit/opening-mobile.png' });
     const callsBeforeReload = scheduleCalls;
     await page.reload();
+    await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.getByLabel('관람 회차 직접 입력', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('관람 회차 직접 입력', { exact: true }).inputValue(), '19:30');
     await page.getByRole('button', { name: '예약 실행 대기', exact: true }).click();

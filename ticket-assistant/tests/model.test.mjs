@@ -48,6 +48,29 @@ test('선택을 해제한 티켓처의 URL도 저장하고 날짜가 넘어가�
   assert.equal(validatePreferences({ ...defaultPreferences(), scheduledAt: '2099-10-17T19:00' }).scheduledAt, '2099-10-17T19:00');
 });
 const seat = (zone, row, number, extra = {}) => ({ zone, row, number, available: true, selected: false, ...extra });
+test('멜론 실행에는 미선택 NOL 게이트와 다른 티켓처의 설정을 섞지 않는다', () => {
+  const input = { ...defaultPreferences(), selected: ['melon'], date: '2099-12-25', time: '19:00', quantity: 2, zones: 'B구역', urls: { melon: 'https://ticket.melon.com/performance/index.htm?prodId=213984', nol: 'https://tickets.interpark.com/gates/ticket/26014431?pass_code=old' }, venues: { nol: 'old-invalid-venue' }, profiles: { nol: { seat: 'x'.repeat(501) } }, seatPreferences: { nol: { old: 'invalid' } } };
+  const result = validatePreferences(input, true);
+  assert.deepEqual(result.selected, ['melon']);
+  assert.deepEqual(result.urls, { melon: input.urls.melon });
+  assert.deepEqual(result.venues, {});
+  assert.deepEqual(result.profiles, {});
+  assert.deepEqual(result.seatPreferences, {});
+  assert.equal(input.urls.nol.includes('gates/ticket'), true);
+});
+test('티켓처별 실행 검증은 미선택 URL·좌석·화면 설정을 실행 대상으로 넘기지 않는다', () => {
+  for (const id of ['melon', 'yes24', 'charlotte', 'sejong']) {
+    const input = { ...defaultPreferences(), selected: [id], date: '2099-12-25', time: '19:00', zones: 'A구역', urls: { [id]: getProvider(id).home, nol: 'https://tickets.interpark.com/gates/ticket/26014431', unknown: 'https://evil.example' }, profiles: { unknown: null }, seatPreferences: { unknown: null } };
+    assert.deepEqual(Object.keys(validatePreferences(input, true).urls), [id]);
+  }
+});
+test('실제 선택한 티켓처의 잘못된 URL·좌석·화면 설정은 계속 거부한다', () => {
+  const input = { ...defaultPreferences(), selected: ['melon'], date: '2099-12-25', time: '19:00', zones: 'A구역', urls: { melon: getProvider('melon').home } };
+  assert.throws(() => validatePreferences({ ...input, urls: { melon: 'https://evil.example' } }, true), /공식/);
+  assert.throws(() => validatePreferences({ ...input, profiles: { melon: { seat: 'x'.repeat(501) } } }, true), /선택자/);
+  assert.throws(() => validatePreferences({ ...input, seatPreferences: { melon: {} } }, true), /좌석 설정/);
+  assert.throws(() => validatePreferences({ ...input, selected: ['melon', 'nol'], urls: { ...input.urls, nol: 'https://tickets.interpark.com/gates/ticket/26014431' } }, true), /단일 선택/);
+});
 test('오픈 전 회차는 멜론 단일 선택과 미래 예약 실행이 필요하며 저장 후 유지된다', () => {
   const input = { ...defaultPreferences(), selected: ['melon'], urls: { melon: 'https://ticket.melon.com/performance' }, date: '2099-10-17', time: '19:00', zones: 'A구역', sessionMode: 'opening', scheduledAt: '2099-09-22T11:00' };
   assert.equal(validatePreferences(input, true).sessionMode, 'opening');

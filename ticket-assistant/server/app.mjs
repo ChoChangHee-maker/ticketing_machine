@@ -4,7 +4,7 @@ import { PROVIDERS, getProvider } from '../shared/providers.mjs';
 import { BrowserManager } from './browser.mjs';
 import { Runner } from './automation.mjs';
 import { loadPreferences, savePreferences } from './store.mjs';
-import { ACTIVE_RUN_STATES } from '../shared/model.mjs';
+import { ACTIVE_RUN_STATES, defaultPreferences } from '../shared/model.mjs';
 import { API_REVISION } from '../shared/app-version.mjs';
 import { inspectPerformance } from './performance-inspector.mjs';
 import { inspectNolGate, openNolGate, captureNolGate } from './nol-gate.mjs';
@@ -69,7 +69,15 @@ export function createApp({ browsers: suppliedBrowsers, load = loadPreferences, 
     if (['validating', 'running', 'stopping'].includes(runner.state.status) || runner.state.jobs.nol?.status === 'clicked') return res.status(409).json({ error: '현재 실행 단계에서는 게이트를 다시 열 수 없습니다.' });
     res.json(await openNolGate(browsers.sessions.get('nol')?.context, req.body?.url));
   });
-  app.post('/api/settings', async (req, res) => { res.json(await save(req.body)); });
+  app.get('/api/settings', async (_req, res) => { res.json(await load()); });
+  app.post('/api/settings', async (req, res) => {
+    if (ACTIVE_RUN_STATES.includes(runner.state.status)) return res.status(409).json({ error: '실행 중에는 설정을 저장할 수 없습니다. 실행을 중지한 뒤 저장해주세요.' });
+    res.json(await save(req.body));
+  });
+  app.post('/api/settings/reset', async (_req, res) => {
+    if (ACTIVE_RUN_STATES.includes(runner.state.status)) return res.status(409).json({ error: '실행 중에는 설정을 초기화할 수 없습니다. 실행을 중지한 뒤 초기화해주세요.' });
+    res.json(await save(defaultPreferences()));
+  });
   app.post('/api/providers/:id/open', async (req, res) => {
     getProvider(req.params.id);
     if (ACTIVE_RUN_STATES.includes(runner.state.status)) return res.status(409).json({ error: '실행 중에는 연결을 바꿀 수 없습니다.' });
