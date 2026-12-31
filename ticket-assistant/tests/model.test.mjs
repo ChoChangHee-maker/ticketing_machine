@@ -65,12 +65,25 @@ test('티켓처별 실행 검증은 미선택 URL·좌석·화면 설정을 실�
   }
 });
 test('실제 선택한 티켓처의 잘못된 URL·좌석·화면 설정은 계속 거부한다', () => {
-  const input = { ...defaultPreferences(), selected: ['melon'], date: '2099-12-25', time: '19:00', zones: 'A구역', urls: { melon: getProvider('melon').home } };
-  assert.throws(() => validatePreferences({ ...input, urls: { melon: 'https://evil.example' } }, true), /공식/);
-  assert.throws(() => validatePreferences({ ...input, profiles: { melon: { seat: 'x'.repeat(501) } } }, true), /선택자/);
-  assert.throws(() => validatePreferences({ ...input, seatPreferences: { melon: {} } }, true), /좌석 설정/);
-  assert.throws(() => validatePreferences({ ...input, selected: ['melon', 'nol'], urls: { ...input.urls, nol: 'https://tickets.interpark.com/gates/ticket/26014431' } }, true), /단일 선택/);
+  const input = { ...defaultPreferences(), selected: ['yes24'], date: '2099-12-25', time: '19:00', zones: 'A구역', urls: { yes24: getProvider('yes24').home } };
+  assert.throws(() => validatePreferences({ ...input, urls: { yes24: 'https://evil.example' } }, true), /공식/);
+  assert.throws(() => validatePreferences({ ...input, profiles: { yes24: { seat: 'x'.repeat(501) } } }, true), /선택자/);
+  assert.throws(() => validatePreferences({ ...input, seatPreferences: { yes24: {} } }, true), /좌석 설정/);
+  assert.throws(() => validatePreferences({ ...input, selected: ['yes24', 'nol'], urls: { ...input.urls, nol: 'https://tickets.interpark.com/gates/ticket/26014431' } }, true), /단일 선택/);
 });
+test('멜론 예매창은 기존 좌석 설정 없이 열 수 있고 실행에는 선호 좌석을 전달하지 않는다', () => {
+  const input = { ...defaultPreferences(), selected: ['melon'], date: '2099-10-17', time: '19:30', urls: { melon: getProvider('melon').home } };
+  assert.doesNotThrow(() => validatePreferences(input, true));
+  const result = validatePreferences({
+    ...input, seatPreferences: { melon: {} },
+    profiles: { melon: { seat: 'x'.repeat(501), zone: 'x'.repeat(501), entry: '#entry' } },
+  }, true);
+  assert.deepEqual(result.seatPreferences, {});
+  assert.equal(result.profiles.melon.entry, '#entry');
+  assert.equal(result.profiles.melon.seat, '');
+  assert.equal(result.profiles.melon.zone, '');
+});
+
 test('오픈 전 회차는 멜론 단일 선택과 미래 예약 실행이 필요하며 저장 후 유지된다', () => {
   const input = { ...defaultPreferences(), selected: ['melon'], urls: { melon: 'https://ticket.melon.com/performance' }, date: '2099-10-17', time: '19:00', zones: 'A구역', sessionMode: 'opening', scheduledAt: '2099-09-22T11:00' };
   assert.equal(validatePreferences(input, true).sessionMode, 'opening');
@@ -110,6 +123,38 @@ test('영문과 숫자가 섞인 구역을 다른 구역으로 잘라서 읽지 
   assert.equal(parseSeat('', { zone: 'A구역', row: ' ３열 ', number: 4 }).row, '3');
 });
 
+test('OP석은 예매처 표기가 달라도 일반석과 다른 좌석으로 읽는다', () => {
+  assert.deepEqual(parseSeat('VIP석 1층 OP01열 3번'), { zone: '1층 OP', row: '1', number: 3, valid: true });
+  assert.equal(parseSeat('오케스트라피트석 2열 5번').zone, '1층 OP');
+  assert.equal(parseSeat('VIP 1층 2열 5번', { parentZone: 'OP구역' }).zone, '1층 OP');
+  assert.equal(parseSeat('VIP 1층 2열 5번', { parentZone: 'OP구역', zone: '1층 A구역' }).zone, '1층 A구역');
+  assert.equal(parseSeat('VIP 1층 B열 12번', { zone: 'OP' }).row, 'B');
+  assert.equal(parseSeat('VIP SHOP 1층 3열 12번').zone, '1층');
+  const pit = { ...parseSeat('1층 OP1열 3번'), available: true };
+  const regular = seat('1층', '1', 3);
+  const both = [pit, regular];
+  const one = { quantity: 1, adjacent: true, rows: '' };
+  assert.deepEqual(chooseSeats(both, { ...one, preferredSeats: [regular] }), [regular]);
+  assert.deepEqual(chooseSeats(both, { ...one, preferredSeats: [pit] }), [pit]);
+  assert.deepEqual(chooseSeats(both, { ...one, zones: '오케스트라 피트', rows: 'OP1열' }), [pit]);
+  assert.deepEqual(chooseSeats([{ ...pit, available: false }, regular], { ...one, zones: 'OP석' }), []);
+});
+
+test('OP 연석은 실제 같은 열과 통로 사이에 있을 때 고른다', () => {
+  const two = { quantity: 2, adjacent: true, zones: 'OP석', rows: '' };
+  const available = (label, venue) => ({ ...parseSeat(label, {}, venue), available: true });
+  const bbch = [21, 22, 23].map(number => available(`OP ${number}번`, 'klarts-bbch'));
+  assert.deepEqual(bbch.map(seat => seat.row), ['1', '1', '2']);
+  assert.deepEqual(chooseSeats(bbch, two).map(seat => seat.number), [21, 22]);
+  assert.deepEqual(chooseSeats(bbch.slice(1), two), []);
+  const charlotte = [13, 14, 15].map(number => available(`OP ${number}번`, 'charlotte-theater'));
+  assert.deepEqual(chooseSeats(charlotte, two).map(seat => seat.number), [13, 14]);
+  assert.deepEqual(chooseSeats(charlotte.slice(1), two), []);
+  const unknown = [3, 4].map(number => available(`OP ${number}번`, 'sac-opera'));
+  assert.deepEqual(chooseSeats(unknown, two), []);
+  assert.deepEqual(chooseSeats(unknown, { ...two, quantity: 1, preferredSeats: [available('OP1열 3번', 'sac-opera')] }), []);
+});
+
 test('쉼표만 입력된 선호 구역으로 실행하지 않는다', () => {
-  assert.throws(() => validatePreferences({ ...defaultPreferences(), selected: ['melon'], date: '2099-10-17', time: '19:00', zones: ',, ,', urls: { melon: 'https://ticket.melon.com/performance' } }, true), /선호 구역/);
+  assert.throws(() => validatePreferences({ ...defaultPreferences(), selected: ['yes24'], date: '2099-10-17', time: '19:00', zones: ',, ,', urls: { yes24: getProvider('yes24').home } }, true), /선호 구역/);
 });

@@ -1,1 +1,1 @@
-export const API_REVISION = 'provider-scope-17';
+export const API_REVISION = 'melon-entry-20';

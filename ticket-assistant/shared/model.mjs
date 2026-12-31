@@ -1,6 +1,7 @@
 import { getProvider, allowedUrl, isNolGateUrl } from './providers.mjs';
-import { matchingPreference, validateSeatPreferences, seatKey } from './seat-map.mjs';
+import { isVenueSeatPreferenceOutdated, matchingPreference, validateSeatPreferences, seatKey } from './seat-map.mjs';
 import { getVenue } from './venues.mjs';
+import { isPitLabel, isPitZone, normalizePitRow, pitZone, UNKNOWN_PIT_ROW } from './pit-seat.mjs';
 
 export const defaultPreferences = () => ({ selected: [], title: '', date: '', time: '', sessionMode: 'official', quantity: 1, adjacent: true, zones: '', rows: '', urls: {}, venues: {}, scheduledAt: '', profiles: {}, seatPreferences: {} });
 export const ACTIVE_RUN_STATES = ['validating', 'running', 'scheduled', 'waiting', 'stopping'];
@@ -13,7 +14,8 @@ export function validatePreferences(input, forRun = false, { preview = false } =
   selected.forEach(getProvider);
   // Drafts may contain settings for several providers. Only the selected
   // providers belong to a run; inactive URLs/profiles must never affect it.
-  const providerScope = value => forRun && record(value) ? Object.fromEntries(Object.entries(value).filter(([id]) => selected.includes(id))) : value;
+  const usesSeatSelection = id => preview || !getProvider(id).entryOnly;
+  const providerScope = (value, include = () => true) => forRun && record(value) ? Object.fromEntries(Object.entries(value).filter(([id]) => selected.includes(id) && include(id))) : value;
   const quantity = Number(input.quantity);
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 4) throw new Error('좌석 수는 1~4석으로 설정해주세요.');
   const result = { ...defaultPreferences(), selected, quantity, adjacent: input.adjacent !== false };
@@ -43,7 +45,7 @@ export function validatePreferences(input, forRun = false, { preview = false } =
     const instant = Date.parse(value + '+09:00');
     if (!/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value) || !Number.isFinite(instant) || new Date(instant + 9 * 3600000).toISOString().slice(0, 19) !== value) throw new Error('예약 실행 시간을 확인해주세요.');
   }
-  result.seatPreferences = validateSeatPreferences(providerScope(input.seatPreferences));
+  result.seatPreferences = validateSeatPreferences(providerScope(input.seatPreferences, usesSeatSelection));
   const gateMode = selected.length === 1 && selected[0] === 'nol' && isNolGateUrl(result.urls.nol);
   if (forRun && selected.includes('nol') && isNolGateUrl(result.urls.nol) && !gateMode) throw new Error('NOL 오픈 게이트는 NOL 티켓 단일 선택으로 실행해주세요.');
   if (forRun && gateMode && preview) throw new Error('NOL 오픈 게이트에서는 좌석도 미리보기를 사용할 수 없습니다.');
@@ -55,7 +57,9 @@ export function validatePreferences(input, forRun = false, { preview = false } =
     if (input.profiles?.melon?.order === 'entry-first') throw new Error('멜론 오픈 전 준비는 날짜 → 회차 → 예매하기 순서로 설정해주세요.');
   }
   if (forRun && !preview && !gateMode) for (const id of selected) {
+    if (!usesSeatSelection(id)) continue;
     const preference = matchingPreference(result, id);
+    if (isVenueSeatPreferenceOutdated(result.seatPreferences[id])) throw new Error(getProvider(id).name + ': 공연장 좌석도가 바뀌었습니다. 희망 좌석을 다시 선택해주세요.');
     if (result.seatPreferences[id] && !preference) throw new Error(getProvider(id).name + ': 공연이나 회차가 바뀌었습니다. 해당 공연의 좌석도에서 선호 좌석을 다시 선택해주세요.');
     if (preference && preference.seats.length < quantity) throw new Error(getProvider(id).name + ': 예매 매수 이상의 선호 좌석을 선택해주세요.');
     if (!preference && !splitPreferences(result.zones).length) throw new Error(getProvider(id).name + ': 좌석도에서 선호 좌석을 선택하거나 선호 구역을 입력해주세요.');
@@ -66,7 +70,7 @@ export function validatePreferences(input, forRun = false, { preview = false } =
   if (forRun && result.scheduledAt && !(selected.length === 1 && selected[0] === 'nol') && Date.parse(result.scheduledAt + '+09:00') <= Date.now()) throw new Error('예약 실행 시간은 현재보다 나중으로 설정해주세요.');
   if (record(input.profiles)) for (const [id, profile] of Object.entries(providerScope(input.profiles))) {
     getProvider(id);
-    result.profiles[id] = validateProfile(profile);
+    result.profiles[id] = validateProfile(forRun && !usesSeatSelection(id) && record(profile) ? { ...profile, zone: '', seat: '' } : profile);
   }
   return result;
 }
@@ -95,14 +99,16 @@ export function classifyLogin(signals) {
 export const splitPreferences = text => [...new Set(String(text ?? '').split(/[\n,]/).map(s => s.trim()).filter(Boolean))];
 export const normalize = text => String(text).normalize('NFKC').replace(/\s+/g, ' ').trim();
 const normalizeRow = row => normalize(row).replace(/\s*열$/, '').trim();
+const normalizeZone = zone => isPitLabel(zone) ? pitZone(normalize(zone)) : normalize(zone);
+const sameSection = (a, b) => !isPitZone(a.zone) || (a.row !== UNKNOWN_PIT_ROW && a.pitBand === b.pitBand);
 
 export function chooseSeats(seats, { quantity, adjacent, zones, rows, preferredSeats }) {
   if (preferredSeats?.length) {
-    const normalizedZone = seat => normalize(seat.zone);
+    const normalizedZone = seat => normalizeZone(seat.zone).replace(/\s*(구역|블록)$/, '구역');
     const compatibleZone = (seat, wanted) => {
       const actual = normalizedZone(seat);
       const preferred = normalizedZone(wanted);
-      return actual === preferred || actual.startsWith(preferred + ' ') || preferred.startsWith(actual + ' ');
+      return actual === preferred || (!isPitZone(actual) && /^\d+층$/.test(preferred) && actual.startsWith(preferred + ' '));
     };
     const preferredRank = seat => preferredSeats.findIndex(wanted => normalizeRow(seat.row) === normalizeRow(wanted.row) && seat.number === wanted.number && compatibleZone(seat, wanted));
     const available = seats.filter(seat => seat.available && !seat.selected).map(seat => ({ seat, rank: preferredRank(seat) })).filter(item => item.rank >= 0);
@@ -115,31 +121,49 @@ export function chooseSeats(seats, { quantity, adjacent, zones, rows, preferredS
     const ordered = available.map(item => item.seat).sort((a, b) => a.zone.localeCompare(b.zone) || a.row.localeCompare(b.row) || a.number - b.number);
     for (let i = 0; i <= ordered.length - quantity; i++) {
       const group = ordered.slice(i, i + quantity);
-      if (group.every((seat, offset) => seat.zone === group[0].zone && seat.row === group[0].row && seat.number === group[0].number + offset)) groups.push(group);
+      if (group.every((seat, offset) => seat.zone === group[0].zone && seat.row === group[0].row && seat.number === group[0].number + offset && sameSection(group[0], seat))) groups.push(group);
     }
     return groups.sort((a, b) => Math.min(...a.map(seat => ranks.get(seat))) - Math.min(...b.map(seat => ranks.get(seat))))[0] || [];
   }
-  const wantedZones = splitPreferences(zones).map(normalize);
+  const wantedZones = splitPreferences(zones).map(normalizeZone);
   const wantedRows = splitPreferences(rows).map(normalizeRow);
-  const zoneRank = seat => wantedZones.indexOf(normalize(seat.zone));
-  const rowRank = seat => wantedRows.indexOf(normalizeRow(seat.row));
+  const wantedPitRows = wantedRows.map(normalizePitRow).filter(row => row !== UNKNOWN_PIT_ROW);
+  const zoneRank = seat => wantedZones.indexOf(normalizeZone(seat.zone));
+  const rowRank = seat => isPitZone(seat.zone) ? wantedPitRows.indexOf(seat.row) : wantedRows.indexOf(normalizeRow(seat.row));
   const candidates = seats.filter(s => s.available && !s.selected && zoneRank(s) >= 0 && (!wantedRows.length || rowRank(s) >= 0));
   candidates.sort((a, b) => zoneRank(a) - zoneRank(b) || rowRank(a) - rowRank(b) || normalizeRow(a.row).localeCompare(normalizeRow(b.row), 'ko', { numeric: true }) || a.number - b.number);
   if (quantity === 1 || !adjacent) return candidates.slice(0, quantity).length === quantity ? candidates.slice(0, quantity) : [];
   let group = [];
   for (const seat of candidates) {
     const previous = group.at(-1);
-    if (!previous || normalize(previous.zone) !== normalize(seat.zone) || normalizeRow(previous.row) !== normalizeRow(seat.row) || seat.number !== previous.number + 1) group = [];
+    if (!previous || normalizeZone(previous.zone) !== normalizeZone(seat.zone) || normalizeRow(previous.row) !== normalizeRow(seat.row) || seat.number !== previous.number + 1 || !sameSection(previous, seat)) group = [];
     group.push(seat);
     if (group.length === quantity) return group;
   }
   return [];
 }
 
-export function parseSeat(label, attributes = {}) {
+export function parseSeat(label, attributes = {}, venueId) {
   const text = normalize(label);
-  const zone = attributes.zone || text.match(/((?:\d+층\s*)?[A-Za-z0-9가-힣]+(?:-[A-Za-z0-9가-힣]+)*\s*구역)/)?.[1] || text.match(/(\d+층)/)?.[1] || '';
-  const row = normalizeRow(attributes.row || text.match(/([A-Za-z0-9]+|[가-힣])\s*열/)?.[1] || '');
   const number = Number(attributes.number || text.match(/(\d+)\s*번/)?.[1]);
+  const seatZone = normalize(attributes.zone ?? '');
+  const pitContext = isPitLabel(seatZone) ? seatZone
+    : (!seatZone || /^\d+층$/.test(seatZone)) && isPitLabel(attributes.parentZone) ? attributes.parentZone : '';
+  if (pitContext || [text, attributes.row].some(isPitLabel)) {
+    const zone = pitZone([text, attributes.zone, pitContext].map(normalize).join(' '));
+    const writtenRow = text.match(/\bOP(?:\s*석)?[\s._-]*([\d]+|[A-Z])\s*열/i)?.[1]
+      || text.match(/([A-Za-z0-9]+)\s*열/)?.[1];
+    const zoneRow = normalize(pitContext ?? '').match(/\bOP[ ._-]*([0-9]+|[A-Z])(?:\s*열)?$/i)?.[1];
+    const row = [writtenRow, attributes.row ?? '', zoneRow].map(value => normalizePitRow(value ?? '')).find(value => value !== UNKNOWN_PIT_ROW) || UNKNOWN_PIT_ROW;
+    const chart = venueId ? getVenue(venueId).floors[0].seats : [];
+    const matches = chart.filter(seat => seat.zone === zone && seat.number === number && (row === UNKNOWN_PIT_ROW || seat.row === row));
+    const match = matches.length === 1 ? matches[0] : null;
+    return {
+      zone, row: match?.row ?? row, number, valid: Number.isInteger(number) && number > 0,
+      ...(match ? { pitBand: match.pitBand } : {}),
+    };
+  }
+  const zone = attributes.zone || text.match(/((?:\d+층\s*)?[A-Za-z0-9가-힣]+(?:-[A-Za-z0-9가-힣]+)*\s*(?:구역|블록))/)?.[1] || text.match(/(\d+층)/)?.[1] || '';
+  const row = normalizeRow(attributes.row || text.match(/([A-Za-z0-9]+|[가-힣])\s*열/)?.[1] || '');
   return { zone: normalize(zone), row, number, valid: Boolean(zone && row && Number.isInteger(number) && number > 0) };
 }

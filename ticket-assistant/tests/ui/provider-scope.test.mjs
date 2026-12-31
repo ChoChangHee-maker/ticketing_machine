@@ -66,16 +66,17 @@ test('시작·새로고침은 공연명 공란·미선택이며 저장값은 명
   });
 });
 
-test('멜론 단독·회차·16개 선호좌석·2매 설정은 숨은 NOL 주소와 무관하게 예약 접수된다', { timeout: 30000 }, async () => {
+test('멜론 단독 예약은 기존 좌석과 숨은 NOL 주소 없이도 접수된다', { timeout: 30000 }, async () => {
   const url = 'https://ticket.melon.com/performance/index.htm?prodId=213984';
-  await fixture({ ...defaultPreferences(), selected: ['melon'], title: '레베카', date: '2099-12-25', time: '19:00', quantity: 2, adjacent: false, scheduledAt: '2099-10-28T12:00:01', urls: { melon: url, nol: 'https://tickets.interpark.com/gates/ticket/26014431' }, venues: { melon: 'blue-square-woori' }, seatPreferences: { melon: { url, venueId: 'blue-square-woori', date: '', time: '', seats: Array.from({ length: 16 }, (_, index) => ({ zone: '1층', row: '1', number: index + 1 })) } } }, async ({ page, runtime }) => {
+  await fixture({ ...defaultPreferences(), selected: ['melon'], title: '레베카', date: '2099-12-25', time: '19:00', quantity: 2, adjacent: false, scheduledAt: '2099-10-28T12:00:01', urls: { melon: url, nol: 'https://tickets.interpark.com/gates/ticket/26014431' }, venues: { melon: 'blue-square-woori' }, seatPreferences: { melon: { url, venueId: 'blue-square-woori', layoutRevision: 1, date: '', time: '', seats: Array.from({ length: 16 }, (_, index) => ({ zone: '1층', row: '1', number: index + 16 })) } } }, async ({ page, runtime }) => {
     await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.getByText('19:00 회차 정보', { exact: false }).waitFor();
     const start = page.getByRole('button', { name: '예약 실행 대기', exact: true });
     await page.waitForFunction(() => !document.querySelector('.run-button').disabled);
     assert.equal(await start.isEnabled(), true);
     assert.equal(await page.locator('.run-blocker').count(), 0);
-    assert.match(await page.locator('.summary-panel').innerText(), /멜론티켓: 16석/);
+    assert.equal(await page.locator('.provider-seat-map').count(), 0);
+    assert.doesNotMatch(await page.locator('.summary-panel').innerText(), /선호 좌석/);
     await mkdir('.local/audit', { recursive: true });
     await page.screenshot({ path: '.local/audit/melon-provider-scope-ready.png', fullPage: true });
     await start.click();
@@ -83,6 +84,7 @@ test('멜론 단독·회차·16개 선호좌석·2매 설정은 숨은 NOL 주�
     assert.equal(runtime.runner.state.status, 'scheduled');
     assert.deepEqual(runtime.runner.config.selected, ['melon']);
     assert.equal(runtime.runner.config.urls.nol, undefined);
+    assert.deepEqual(runtime.runner.config.seatPreferences, {});
     assert.equal(runtime.runner.state.jobs.nol, undefined);
   });
 });
@@ -135,6 +137,6 @@ test('회차 조회 도중 날짜를 바꿔도 이전 조회 종료 뒤 새 날�
     await page.waitForFunction(() => Boolean(document.querySelector('select option[value="19:00"]')));
     await page.getByLabel('관람 회차', { exact: true }).selectOption('19:00');
     assert.deepEqual(dates, ['2099-12-25', '2099-12-26']);
-    assert.equal(await page.getByRole('button', { name: '좌석 선택 실행', exact: true }).isEnabled(), true);
+    assert.equal(await page.getByRole('button', { name: '예매창 열기', exact: true }).isEnabled(), true);
   });
 });

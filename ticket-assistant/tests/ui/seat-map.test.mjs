@@ -45,18 +45,19 @@ test('공연 주소에서 공연장을 찾아 기준 좌석을 선택·저장하
     await page.getByRole('heading', { name: '공연장 좌석도에서 선택' }).waitFor();
     await page.waitForFunction(() => document.querySelector('select option[value="19:00"]'));
     assert.equal(await page.getByLabel('관람 회차', { exact: true }).evaluate(element => element.tagName), 'SELECT');
-    assert.match(await page.locator('.casting-card').innerText(), /19:00[\s\S]*melon 출연진/);
-    assert.equal(await page.locator('.provider-seat-map').count(), 5);
+    assert.match(await page.locator('.casting-card').innerText(), /19:00[\s\S]*yes24 출연진/);
+    assert.equal(await page.locator('.provider-seat-map').count(), 4);
 
-    const melonUrl = page.getByLabel('멜론티켓 공연 URL');
-    await melonUrl.fill('https://ticket.melon.com/performance/index.htm?prodId=214');
-    await melonUrl.press('Tab');
-    const melonProof = page.locator('.provider-seat-map').first().locator('.performance-proof');
-    await melonProof.getByText('공연 정보 확인 완료').waitFor();
-    assert.match(await melonProof.innerText(), /melon 테스트 공연[\s\S]*블루스퀘어 우리은행홀[\s\S]*ticket\.melon\.com/);
+    const yes24Url = page.getByLabel('YES24 공연 URL');
+    await yes24Url.fill('https://ticket.yes24.com/performance/index.htm?prodId=214');
+    await yes24Url.press('Tab');
+    const yes24 = page.locator('.provider-seat-map').filter({ has: page.getByLabel('YES24 공연장 직접 선택') });
+    const yes24Proof = yes24.locator('.performance-proof');
+    await yes24Proof.getByText('공연 정보 확인 완료').waitFor();
+    assert.match(await yes24Proof.innerText(), /yes24 테스트 공연[\s\S]*블루스퀘어 우리은행홀[\s\S]*ticket\.yes24\.com/);
     await page.getByLabel('관람 회차', { exact: true }).selectOption('19:00');
 
-    for (const [index, provider] of PROVIDERS.entries()) {
+    for (const [index, provider] of PROVIDERS.filter(provider => !provider.entryOnly).entries()) {
       const card = page.locator('.provider-seat-map').nth(index);
       await card.getByRole('button', { name: /공연 정보 (?:다시 )?확인/ }).click();
       const seat = card.getByRole('button', { name: '1층 1열 8번', exact: true });
@@ -66,51 +67,64 @@ test('공연 주소에서 공연장을 찾아 기준 좌석을 선택·저장하
       assert.match(await card.locator('.seat-map-heading').innerText(), /블루스퀘어 우리은행홀/);
     }
 
-    const melon = page.locator('.provider-seat-map').first();
-    await melon.getByRole('button', { name: '1열', exact: true }).click();
-    assert.ok(await melon.locator('.diagram-seat[aria-pressed="true"]').count() > 20);
-    await melon.getByRole('button', { name: '1열', exact: true }).click();
-    assert.equal(await melon.locator('.diagram-seat[aria-pressed="true"]').count(), 0);
-    await melon.getByRole('button', { name: '1층 1열 8번', exact: true }).click();
+    await yes24.getByRole('button', { name: '1열', exact: true }).click();
+    assert.ok(await yes24.locator('.diagram-seat[aria-pressed="true"]').count() > 20);
+    await yes24.getByRole('button', { name: '1열', exact: true }).click();
+    assert.equal(await yes24.locator('.diagram-seat[aria-pressed="true"]').count(), 0);
+    await yes24.getByRole('button', { name: '1층 1열 8번', exact: true }).click();
 
     await page.getByRole('button', { name: '설정 저장', exact: true }).click();
     await page.getByText('이 PC에 예매 설정을 저장했습니다.').waitFor();
-    assert.equal(saved.seatPreferences.melon.seats.length, 1);
+    assert.equal(saved.seatPreferences.yes24.seats.length, 1);
     assert.equal(saved.seatPreferences.nol.seats.length, 1);
-    assert.equal(saved.venues.melon, 'blue-square-woori');
+    assert.equal(saved.venues.yes24, 'blue-square-woori');
     assert.equal(await page.getByRole('button', { name: '좌석 선택 실행' }).isEnabled(), true);
 
     await mkdir('.local/audit', { recursive: true });
-    await melon.scrollIntoViewIfNeeded();
+    await yes24.scrollIntoViewIfNeeded();
     await page.screenshot({ path: '.local/audit/venue-map-desktop.png' });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await melon.getByRole('button', { name: '1층 1열 8번', exact: true }).focus();
+    await yes24.getByRole('button', { name: '1층 1열 8번', exact: true }).focus();
     await page.keyboard.press('Enter');
-    assert.equal(await melon.locator('.diagram-seat[aria-pressed="true"]').count(), 0);
+    assert.equal(await yes24.locator('.diagram-seat[aria-pressed="true"]').count(), 0);
     await page.screenshot({ path: '.local/audit/venue-map-mobile.png' });
 
     await page.reload();
     await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.provider-seat-map .chosen-seats'));
-    assert.match(await page.locator('.provider-seat-map').first().locator('.chosen-seats').innerText(), /1석/);
+    assert.match(await yes24.locator('.chosen-seats').innerText(), /1석/);
     await page.getByLabel('관람 날짜', { exact: true }).fill('2099-10-18');
     await page.waitForFunction(() => document.querySelector('select option[value="19:00"]'));
     await page.getByLabel('관람 회차', { exact: true }).selectOption('19:00');
     assert.equal(await page.getByRole('button', { name: '좌석 선택 실행' }).isEnabled(), true);
 
-    await page.getByLabel('멜론티켓 공연 URL').fill('https://ticket.melon.com/performance/index.htm?prodId=999');
-    assert.equal(await melon.locator('.seat-diagram').count(), 0);
+    await page.getByLabel('YES24 공연 URL').fill('https://ticket.yes24.com/performance/index.htm?prodId=999');
+    assert.equal(await yes24.locator('.seat-diagram').count(), 0);
     assert.equal(await page.getByRole('button', { name: '좌석 선택 실행' }).isEnabled(), false);
-    await melon.getByLabel('멜론티켓 공연장 직접 선택').selectOption('klarts-bbch');
-    const changedSeat = melon.getByRole('button', { name: '1층 A열 6번', exact: true });
+    await yes24.getByLabel('YES24 공연장 직접 선택').selectOption('klarts-bbch');
+    const changedSeat = yes24.getByRole('button', { name: '1층 A열 6번', exact: true });
     await changedSeat.click();
-    assert.match(await melon.locator('.chosen-seats').innerText(), /1층 A열 6번/);
-    await melon.getByLabel('멜론티켓 공연장 직접 선택').selectOption('dcube-theater');
-    assert.equal(await melon.getByLabel('멜론티켓 공연장 직접 선택').inputValue(), 'dcube-theater');
-    assert.equal(await melon.locator('.diagram-seat').count(), 724);
-    await melon.getByRole('tab', { name: '2층' }).click();
-    assert.equal(await melon.locator('.diagram-seat').count(), 510);
+    assert.match(await yes24.locator('.chosen-seats').innerText(), /1층 A열 6번/);
+    await yes24.getByLabel('YES24 공연장 직접 선택').selectOption('dcube-theater');
+    assert.equal(await yes24.getByLabel('YES24 공연장 직접 선택').inputValue(), 'dcube-theater');
+    assert.equal(await yes24.locator('.diagram-seat').count(), 710);
+    assert.equal(await yes24.locator('.diagram-seat-pit').count(), 30);
+    const pit = yes24.getByRole('button', { name: '1층 OP석 A열 1번', exact: true });
+    await pit.click();
+    assert.equal(await pit.getAttribute('aria-pressed'), 'true');
+    assert.match(await yes24.locator('.chosen-seats').innerText(), /1층 OP석 A열 1번/);
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'POST'),
+      page.getByRole('button', { name: '설정 저장', exact: true }).click(),
+    ]);
+    assert.deepEqual(saved.seatPreferences.yes24.seats, [{ zone: '1층 OP', row: 'A', number: 1 }]);
+    assert.ok(await yes24.locator('.diagram-reference').count() > 0);
+    await yes24.getByRole('tab', { name: '2층' }).click();
+    assert.equal(await yes24.locator('.diagram-seat').count(), 510);
+    await page.getByText('구역·열 직접 입력', { exact: true }).click();
+    await page.getByRole('button', { name: 'OP석 추가', exact: true }).click();
+    assert.match(await page.getByLabel('선호 구역').inputValue(), /OP석/);
     assert.deepEqual(errors, []);
   } finally {
     if (runtime) await runtime.close();

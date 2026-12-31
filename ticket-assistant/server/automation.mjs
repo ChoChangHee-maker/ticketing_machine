@@ -4,6 +4,7 @@ import { inspectLoginPage } from './browser.mjs';
 import { melonSelectors, revealMelonDate } from './melon.mjs';
 import { nolSelectors, revealNolDate } from './nol.mjs';
 import { matchingPreference, mapKey, seatKey } from '../shared/seat-map.mjs';
+import { isPitLabel, pitZone, PIT_ZONE } from '../shared/pit-seat.mjs';
 import { readPerformanceInfo } from './performance-info.mjs';
 import { clickNolRepeatedEntry, NOL_REPEAT_INTERVAL_MS } from './nol-repeat.mjs';
 import { NolClock } from './nol-clock.mjs';
@@ -12,23 +13,28 @@ import { observeNolNetwork } from './nol-network.mjs';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const escapeValue = value => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
 const interpolate = (selector, config, zone = '') => selector.replaceAll('{date}', config.date).replaceAll('{dateCompact}', config.date.replaceAll('-', '')).replaceAll('{day}', String(Number(config.date.slice(-2)))).replaceAll('{time}', config.time).replaceAll('{zone}', escapeValue(zone));
-const DEFAULT_SEATS = '[data-seat-id],[data-seat-no],[title*="열"][title*="번"],[aria-label*="열"][aria-label*="번"]';
+const DEFAULT_SEATS = '[data-seat-id],[data-seat-no],[title*="열"][title*="번"],[aria-label*="열"][aria-label*="번"],[title*="OP" i][title*="번"],[aria-label*="OP" i][aria-label*="번"],[title*="피트"][title*="번"],[aria-label*="피트"][aria-label*="번"]';
+const UNAVAILABLE_SEAT = /매진|(?:선택|예매|판매)\s*불가|판매\s*(?:완료|중지|종료)/;
 const sameSeat = (a, b) => a.zone === b.zone && a.row === b.row && a.number === b.number;
 const manualStep = (blockedBy, message) => Object.assign(new Error(message), { blockedBy });
 
 // A single browser round trip reads all candidates without thousands of locator calls.
 export function readSeatElements(elements) {
-  return elements.map((el, index) => ({
-    index,
-    visible: Boolean(el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none'),
-    label: el.getAttribute('title') || el.getAttribute('aria-label') || el.querySelector('title')?.textContent || el.textContent || '',
-    zone: el.getAttribute('data-zone') || el.getAttribute('data-block') || '',
-    row: el.getAttribute('data-row') || '', number: el.getAttribute('data-seat-no') || '',
-    disabled: el.matches(':disabled,[aria-disabled="true"],[data-available="false"]') || /(?:^|\s)(disabled|sold|unavailable|reserved)(?:\s|$)/i.test(el.getAttribute('class') || ''),
-    selected: el.matches('[aria-selected="true"],[aria-pressed="true"],[data-selected="true"]') || /(?:^|\s)(selected|on)(?:\s|$)/i.test(el.getAttribute('class') || ''),
-    x: el.getBoundingClientRect().x, y: el.getBoundingClientRect().y,
-    width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height,
-  }));
+  return elements.map((el, index) => {
+    const parent = el.parentElement?.closest('[data-zone],[data-block]');
+    return {
+      index,
+      visible: Boolean(el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none'),
+      label: el.getAttribute('title') || el.getAttribute('aria-label') || el.querySelector('title')?.textContent || el.textContent || '',
+      zone: el.getAttribute('data-zone') || el.getAttribute('data-block') || '',
+      parentZone: parent?.getAttribute('data-zone') || parent?.getAttribute('data-block') || '',
+      row: el.getAttribute('data-row') || '', number: el.getAttribute('data-seat-no') || '',
+      disabled: el.matches(':disabled,[aria-disabled="true"],[data-available="false"]') || /(?:^|\s)(disabled|sold|unavailable|reserved)(?:\s|$)/i.test(el.getAttribute('class') || ''),
+      selected: el.matches('[aria-selected="true"],[aria-pressed="true"],[data-selected="true"]') || /(?:^|\s)(selected|on)(?:\s|$)/i.test(el.getAttribute('class') || ''),
+      x: el.getBoundingClientRect().x, y: el.getBoundingClientRect().y,
+      width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height,
+    };
+  });
 }
 
 export class Runner {
@@ -377,6 +383,7 @@ export class Runner {
 
   async scanSeats(id, config) {
     const profile = config.profiles[id] || {};
+    const venue = config.venues?.[id] || config.seatPreferences?.[id]?.venueId;
     const seats = [];
     const keys = new Set();
     let frameIndex = 0;
@@ -386,12 +393,12 @@ export class Runner {
       if (await items.count() > 3000) throw new Error('좌석 선택 범위가 너무 넓습니다. 화면 설정을 확인해주세요.');
       for (const data of await items.evaluateAll(readSeatElements)) {
         if (!data.visible) continue;
-        const parsed = parseSeat(data.label, data);
+        const parsed = parseSeat(data.label, data, venue);
         if (!parsed.valid) continue;
         const key = JSON.stringify([parsed.zone, parsed.row, parsed.number]);
         if (keys.has(key)) throw new Error('같은 좌석을 나타내는 항목이 여러 개입니다. 좌석 선택 범위를 확인해주세요.');
         keys.add(key);
-        seats.push({ ...parsed, locator: items.nth(data.index), available: !data.disabled && !/매진|선택불가|판매완료/.test(data.label), selected: data.selected, label: data.label, panel, x: data.x, y: data.y, width: data.width, height: data.height });
+        seats.push({ ...parsed, locator: items.nth(data.index), available: !data.disabled && !UNAVAILABLE_SEAT.test(data.label), selected: data.selected, label: data.label, panel, x: data.x, y: data.y, width: data.width, height: data.height });
       }
     }
     return seats;
@@ -444,6 +451,7 @@ export class Runner {
 
   async selectSeats(id, config, generation) {
     const preference = matchingPreference(config, id);
+    const venue = config.venues?.[id] || preference?.venueId;
     if (config.seatPreferences?.[id] && !preference) throw new Error('공연·회차와 선호 좌석이 일치하지 않습니다. 좌석도를 다시 불러와주세요.');
     if (preference) config = { ...config, zones: [...new Set(preference.seats.map(seat => seat.zone))].join(', '), rows: '', preferredSeats: preference.seats };
     const profile = config.profiles[id] || {};
@@ -454,29 +462,38 @@ export class Runner {
       this.state.winner = id;
       throw new Error('이미 선택된 좌석이 있습니다. 브라우저에서 현재 좌석을 확인해주세요.');
     }
+    const hasPitPreferences = config.preferredSeats?.some(seat => isPitLabel(seat.zone));
     for (const zone of splitPreferences(config.zones)) {
       this.guard(generation, id);
-      const escaped = escapeValue(zone);
-      const selectors = profile.zone ? [interpolate(profile.zone, config, zone)] : ['role=button[name="' + escaped + '"s]', 'role=link[name="' + escaped + '"s]', '[data-zone="' + escaped + '"]:not([data-seat-id],[data-seat-no],[data-row],[title*="열"],[aria-label*="열"])'];
+      const pit = isPitLabel(zone);
+      const aliases = pit && pitZone(zone) === PIT_ZONE
+        ? [...new Set([zone, '1층 OP', '1층 OP석', 'OP석', 'OP', 'OP구역', '오케스트라 피트', '오케스트라피트', '오케스트라 피트석', '피트석'])]
+        : [zone];
+      const selectors = profile.zone ? [interpolate(profile.zone, config, zone)] : aliases.flatMap(name => {
+        const escaped = escapeValue(name);
+        return ['role=button[name="' + escaped + '"s]', 'role=link[name="' + escaped + '"s]', '[data-zone="' + escaped + '"]:not([data-seat-id],[data-seat-no],[data-row],[title*="번"],[aria-label*="번"])'];
+      });
+      const options = { ...config, zones: zone, preferredSeats: hasPitPreferences ? config.preferredSeats.filter(seat => seat.zone === zone) : config.preferredSeats };
       // A full seat map may already expose this zone without a separate zone control.
-      const visibleChoices = profile.zone ? [] : chooseSeats(await this.scanSeats(id, config), { ...config, zones: zone });
-      if (!visibleChoices.length) await this.clickOne(id, selectors, generation, !profile.zone);
+      const visibleChoices = profile.zone ? [] : chooseSeats(await this.scanSeats(id, config), options);
+      if (!visibleChoices.length) await this.clickOne(id, selectors, generation, !profile.zone || pit);
       const found = await this.waitForSeats(id, config, generation);
       this.guard(generation, id);
       if (found.some(s => s.selected)) {
         this.state.winner = id;
         throw new Error('이미 선택된 좌석이 있습니다. 브라우저에서 현재 좌석을 확인해주세요.');
       }
-      const choices = chooseSeats(found, { ...config, zones: zone });
+      const choices = chooseSeats(found, options);
       if (!choices.length) continue;
-      this.guard(generation, id);
-      this.state.winner = id;
-      this.update(id, 'selecting', '조건에 맞는 좌석을 선택합니다.', { canResume: false });
-      for (const seat of choices) {
+      for (const [index, seat] of choices.entries()) {
         await this.checkBlockers(id, generation);
         const data = (await seat.locator.evaluateAll(readSeatElements))[0];
-        if (!data?.visible || data.disabled || data.selected || /매진|선택불가|판매완료/.test(data.label) || !sameSeat(seat, parseSeat(data.label, data))) throw new Error('좌석 상태나 위치가 변경되었습니다. 브라우저에서 선택 상태를 확인해주세요.');
+        if (!data?.visible || data.disabled || data.selected || UNAVAILABLE_SEAT.test(data.label) || !sameSeat(seat, parseSeat(data.label, data, venue))) throw new Error('좌석 상태나 위치가 변경되었습니다. 브라우저에서 선택 상태를 확인해주세요.');
         this.guard(generation, id);
+        if (index === 0) {
+          this.state.winner = id;
+          this.update(id, 'selecting', '조건에 맞는 좌석을 선택합니다.', { canResume: false });
+        }
         await seat.locator.click({ timeout: 4000 });
         await wait(150);
         this.guard(generation, id);
@@ -494,6 +511,7 @@ export class Runner {
   async runProvider(id, config, generation, resume = false, { stopBefore = '', prepareUntil = Infinity, openingDeadline = Infinity, nolPrewarm = false, nolOpening = false } = {}) {
     const session = this.browsers.sessions.get(id);
     const profile = config.profiles[id] || {};
+    const entryOnly = this.state.mode === 'booking' && getProvider(id).entryOnly;
     let context = this.contexts.get(id);
     try {
       this.guard(generation, id);
@@ -515,7 +533,9 @@ export class Runner {
           nolPrewarm: Boolean(nolPrewarm),
           nolOpening: false,
           nolReady: false,
-          phases: nolPrewarm ? ['entry'] : profile.order === 'entry-first' ? ['entry', 'date', 'time', 'zone'] : ['date', 'time', 'entry', 'zone'],
+          phases: nolPrewarm || (entryOnly && profile.order === 'entry-first') ? ['entry']
+            : entryOnly ? ['date', 'time', 'entry']
+              : profile.order === 'entry-first' ? ['entry', 'date', 'time', 'zone'] : ['date', 'time', 'entry', 'zone'],
         };
         this.contexts.set(id, context);
         const response = await page.goto(config.urls[id], { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -548,7 +568,8 @@ export class Runner {
           this.update(id, 'armed', '공연 페이지에서 날짜와 회차를 선택했습니다. 지정 시각에 예매하기부터 진행합니다.', { phase, canResume: false, blockedBy: null, preparedAt: new Date().toISOString() });
           return;
         }
-        this.update(id, phase, PHASE_LABELS[phase] + ' 중입니다.', { phase, canResume: false, blockedBy: null });
+        const message = phase === 'zone' ? '예매창에서 좌석 화면이 열렸는지 확인합니다.' : PHASE_LABELS[phase] + ' 중입니다.';
+        this.update(id, phase, message, { phase, canResume: false, blockedBy: null });
         if (phase === 'zone' && this.state.mode === 'map') {
           const map = await this.captureSeatMap(id, config, generation);
           this.update(id, 'mapped', '좌석도를 읽었습니다. 예매 준비에서 선호 좌석을 선택해주세요.', { canResume: false, mapKey: map.key, capturedAt: map.capturedAt });
@@ -569,6 +590,11 @@ export class Runner {
               if (phase === 'entry') context.entryAttempted = true;
             },
           });
+          if (entryOnly && phase === 'entry') {
+            this.update(id, 'clicked', '예매하기를 눌렀습니다. 공식 예매창에서 보안인증과 좌석 선택을 직접 진행해주세요.', { canResume: false, resumeSteps: [] });
+            try { await this.focus(id); } catch { /* The official browser may already have taken focus. */ }
+            return;
+          }
           if (context.nolPrewarm && phase === 'entry') {
             context.nolPrewarm = false;
             context.nolReady = true;
@@ -598,7 +624,7 @@ export class Runner {
         }
       }
     } catch (error) {
-      const canResume = !this.stopped && !this.state.winner && context && this.pages(id).length > 0;
+      const canResume = !this.stopped && !this.state.winner && context && !(entryOnly && context.entryAttempted) && this.pages(id).length > 0;
       // A verification overlay may appear while Playwright waits for a click.
       // Classify the current screen instead of exposing a generic click timeout.
       if (canResume && !error.blockedBy) {

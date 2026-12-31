@@ -17,7 +17,7 @@ test('오픈 전 회차 없이 직접 입력·저장·예약 대기·중지를 P
       requests.push(route.request().url());
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<p>11:00 티켓오픈! (남은시간)</p>' });
     });
-    let saved = { ...defaultPreferences(), selected: ['melon'], date: '2099-10-17', zones: 'A구역', urls: { melon: 'https://ticket.melon.com/performance/index.htm?prodId=213480' } };
+    let saved = { ...defaultPreferences(), selected: ['melon'], date: '2099-10-17', urls: { melon: 'https://ticket.melon.com/performance/index.htm?prodId=213480' } };
     let scheduleCalls = 0;
     const browsers = {
       sessions: new Map([['melon', { context: ticketContext }]]),
@@ -40,7 +40,7 @@ test('오픈 전 회차 없이 직접 입력·저장·예약 대기·중지를 P
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.getByRole('button', { name: '저장 설정 불러오기', exact: true }).click();
     await page.getByText('아직 날짜 선택 화면이 열리지 않았습니다.', { exact: false }).waitFor();
-    assert.equal(await page.getByRole('button', { name: '좌석 선택 실행', exact: true }).isEnabled(), false);
+    assert.equal(await page.getByRole('button', { name: '예매창 열기', exact: true }).isEnabled(), false);
     await page.getByLabel('회차 입력 방식', { exact: true }).selectOption('opening');
     await page.getByLabel('관람 회차 직접 입력', { exact: true }).fill('19:30');
     const openingAt = new Date(Date.now() + 9 * 3600000 + 25000).toISOString().slice(0, 19);

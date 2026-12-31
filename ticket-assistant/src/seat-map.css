@@ -35,11 +35,19 @@
 .seat-map-legend span { display: flex; align-items: center; gap: 5px; }
 .seat-legend { display: inline-block; width: 10px; height: 10px; background: #d7e7d1; border: 1px solid #8ca681; border-radius: 2px; }
 .seat-legend.selected { background: #628452; }.seat-legend.unavailable { background: #e4e6e9; border-color: #bec5ca; }
+.seat-legend.pit { background: #f5d9a3; border-color: #aa7236; }
 .seat-diagram-scroll { max-height: 520px; overflow: auto; background: #f8fafb; border: 1px solid #e3e8eb; border-radius: 8px; margin: 12px 0; }
 .seat-diagram { display: block; min-width: 280px; max-width: none; }
 .venue-diagram { min-height: 240px; }
+.plan-diagram-scroll { max-height: 680px; }
+.plan-diagram { margin-inline: auto; }
+.diagram-outline { fill: none; stroke: #bdc9c1; stroke-width: 2; }
+.diagram-reference rect { fill: #edf0f1; stroke: #bdc6cb; stroke-dasharray: 3 2; }
+.diagram-reference text { fill: #63727a; font-size: 10px; font-weight: 600; }
+@media (max-width: 700px) { .seat-diagram-scroll.plan-diagram-scroll { max-height: 440px; } }
 .diagram-stage { fill: #424b50; }.diagram-stage-label { fill: #fff; font-weight: 700; font-size: 15px; }.diagram-section-label { fill: #718078; font-size: 11px; font-weight: 700; }.diagram-row-label { fill: #68766c; font-size: 8px; font-weight: 700; pointer-events: none; }
 .diagram-seat { cursor: pointer; outline: none; }.diagram-seat rect { fill: #d7e7d1; stroke: #8ca681; stroke-width: 0.8; }
+.diagram-seat.diagram-seat-pit rect { fill: #f5d9a3; stroke: #aa7236; }
 .diagram-seat text { fill: #30402b; pointer-events: none; }.diagram-seat.unavailable rect { fill: #e4e6e9; stroke: #bec5ca; }
 .diagram-seat.chosen rect { fill: #628452; stroke: #355c29; }.diagram-seat.chosen text { fill: white; }
 .diagram-seat:focus rect,.diagram-seat:hover rect { stroke: #204c94; stroke-width: 2; }

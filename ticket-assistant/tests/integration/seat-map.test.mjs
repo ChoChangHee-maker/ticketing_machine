@@ -9,16 +9,19 @@ import { seatKey } from '../../shared/seat-map.mjs';
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
 after(async () => { await browser?.close(); });
-function fixture({ canvas = false, captcha = false, seatless = false } = {}) {
+function fixture({ canvas = false, captcha = false, seatless = false, pitOpen = false } = {}) {
   return `<!doctype html><meta charset="utf-8"><meta property="og:title" content="테스트 공연"><dl><dt>공연장</dt><dd>테스트 극장</dd></dl>
   <button id="date">관람일</button><button id="time">회차</button><button id="entry">예매하기</button>
   <div id="captcha-box" hidden><input placeholder="대소문자 구분없이 문자입력"><button id="done">입력완료</button></div>
   <div id="stage" hidden style="position:relative;width:400px;height:230px">
-  ${canvas ? '<canvas width="400" height="230"></canvas>' : seatless ? '' : [1, 2, 3, 4].map(n => `<button data-seat-id="${n}" data-zone="1층 A구역" data-row="3" data-seat-no="${n}" aria-selected="false" style="position:absolute;left:${n * 35}px;top:${20 + n * n}px;width:24px;height:24px">${n}</button>`).join('')}</div>
+  ${canvas ? '<canvas width="400" height="230"></canvas>' : seatless ? '' : [1, 2, 3, 4].map(n => `<button data-seat-id="${n}" data-zone="1층 A구역" data-row="3" data-seat-no="${n}" aria-selected="false" style="position:absolute;left:${n * 35}px;top:${20 + n * n}px;width:24px;height:24px">${n}</button>`).join('')}
+  ${pitOpen ? '<button id="pit-zone">오케스트라 피트</button><div id="pit" hidden><button id="open-seat" title="OP 23번" aria-pressed="false">23</button><button title="OP 24번" disabled>24</button></div>' : ''}
+  </div>
   <script>window.clicks=[];
   for(const id of ['date','time']) document.getElementById(id).onclick=()=>clicks.push(id);
   document.querySelector('#entry').onclick=()=>{clicks.push('entry');document.querySelector('#stage').hidden=false;${captcha ? "document.querySelector('#captcha-box').hidden=false;" : ''}};
   document.querySelector('#done').onclick=()=>document.querySelector('#captcha-box').hidden=true;
+  ${pitOpen ? "document.querySelector('#pit-zone').onclick=()=>{clicks.push('pit-zone');document.querySelector('#pit').hidden=false;};document.querySelector('#open-seat').onclick=e=>{clicks.push('pit-23');e.currentTarget.setAttribute('aria-pressed','true');};" : ''}
   document.querySelectorAll('[data-seat-id]').forEach(el=>el.onclick=()=>{clicks.push('seat-'+el.dataset.seatId);el.setAttribute('aria-selected','true');});
   </script>`;
 }
@@ -36,6 +39,20 @@ async function exercise(id, options, fn) {
   } finally { await context.close(); }
 }
 
+for (const pitOpen of [true, false]) test(`회차의 OP석이 ${pitOpen ? '열리면 OP 23번' : '닫히면 다음 희망석'}을 선택한다`, async () => {
+  await exercise('yes24', { pitOpen }, async (runner, config) => {
+    const venueId = 'klarts-bbch';
+    const preference = {
+      url: config.urls.yes24, venueId, layoutRevision: 1,
+      seats: [{ zone: '1층 OP', row: '2', number: 23 }, { zone: '1층 A구역', row: '3', number: 3 }],
+    };
+    await runner.start({ ...config, venues: { yes24: venueId }, seatPreferences: { yes24: preference } });
+    await runner.task;
+    assert.equal(runner.state.jobs.yes24.status, 'selected', runner.state.jobs.yes24.message);
+    assert.deepEqual(await runner.pages('yes24')[0].evaluate(() => window.clicks), ['date', 'time', 'entry', ...(pitOpen ? ['pit-zone', 'pit-23'] : ['seat-3'])]);
+  });
+});
+
 for (const provider of PROVIDERS) test(`${provider.name}: 좌석도 준비는 실제 좌석을 클릭하지 않고 위치·극장 정보를 읽는다`, async () => {
   await exercise(provider.id, {}, async (runner, config, page) => {
     assert.equal(runner.state.status, 'prepared');
@@ -51,8 +68,8 @@ for (const provider of PROVIDERS) test(`${provider.name}: 좌석도 준비는 �
     const preference = { url: config.urls[provider.id], date: config.date, time: config.time, seats: [map.seats[2]] };
     await runner.start({ ...config, seatPreferences: { [provider.id]: preference } });
     await runner.task;
-    assert.equal(runner.state.jobs[provider.id].status, 'selected');
-    assert.deepEqual(await runner.pages(provider.id)[0].evaluate(() => window.clicks), ['date', 'time', 'entry', 'seat-3']);
+    assert.equal(runner.state.jobs[provider.id].status, provider.entryOnly ? 'clicked' : 'selected');
+    assert.deepEqual(await runner.pages(provider.id)[0].evaluate(() => window.clicks), ['date', 'time', 'entry', ...(provider.entryOnly ? [] : ['seat-3'])]);
   });
 });
 

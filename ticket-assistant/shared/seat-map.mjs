@@ -3,10 +3,19 @@ import { getVenue } from './venues.mjs';
 
 export const seatKey = seat => JSON.stringify([seat.zone, seat.row, seat.number]);
 export const mapKey = (url, date, time) => JSON.stringify([String(url || '').trim(), date || '', time || '']);
+export function isVenueSeatPreferenceOutdated(preference) {
+  if (!preference?.venueId || !preference.seats?.length) return false;
+  const revision = getVenue(preference.venueId).layoutRevision;
+  return Boolean(revision && preference.layoutRevision !== revision);
+}
+
 export function matchingPreference(config, id) {
   const preference = config.seatPreferences?.[id];
   if (!preference || String(preference.url).trim() !== String(config.urls?.[id] || '').trim()) return null;
-  if (preference.venueId) return !config.venues?.[id] || preference.venueId === config.venues[id] ? preference : null;
+  if (preference.venueId) {
+    const sameVenue = !config.venues?.[id] || preference.venueId === config.venues[id];
+    return sameVenue && !isVenueSeatPreferenceOutdated(preference) ? preference : null;
+  }
   return mapKey(preference.url, preference.date, preference.time) === mapKey(config.urls?.[id], config.date, config.time) ? preference : null;
 }
 
@@ -30,7 +39,11 @@ export function validateSeatPreferences(value) {
       const key = seatKey(normalized);
       if (!keys.has(key)) { keys.add(key); seats.push(normalized); }
     }
-    result[id] = { url: preference.url.trim(), date: staticMap ? '' : preference.date, time: staticMap ? '' : preference.time, ...(venueId ? { venueId } : {}), seats };
+    const layoutRevision = Number.isInteger(preference.layoutRevision) && preference.layoutRevision > 0 ? preference.layoutRevision : 0;
+    result[id] = {
+      url: preference.url.trim(), date: staticMap ? '' : preference.date, time: staticMap ? '' : preference.time,
+      ...(staticMap ? { venueId, ...(layoutRevision ? { layoutRevision } : {}) } : {}), seats,
+    };
   }
   return result;
 }

@@ -8,7 +8,7 @@ import { fakeNolClock } from './helpers/nol-clock.mjs';
 
 const configFor = (selected = ['melon']) => ({
   ...defaultPreferences(), selected, date: '2099-10-17', time: '19:00', zones: 'A구역',
-  urls: Object.fromEntries(selected.map(id => [id, id === 'melon' ? 'https://ticket.melon.com/performance' : id === 'nol' ? 'https://nol.yanolja.com/ticket/products/26013995' : 'https://ticket.yes24.com/performance'])),
+  urls: Object.fromEntries(selected.map(id => [id, id === 'melon' ? 'https://ticket.melon.com/performance' : id === 'nol' ? 'https://nol.yanolja.com/ticket/products/26013995' : id === 'sejong' ? 'https://www.sejongpac.or.kr/' : 'https://ticket.yes24.com/performance'])),
   profiles: Object.fromEntries(selected.map(id => [id, { date: '#date', time: '#time', entry: '#entry', zone: '#zone', seat: '#seat' }])),
 });
 const seatData = (number = 1) => ({ index: number - 1, label: 'A구역 3열 ' + number + '번', zone: 'A구역', row: '3', number: String(number), selected: false, disabled: false, visible: true });
@@ -55,7 +55,7 @@ function fixture(id = 'melon') {
       return locator;
     },
   };
-  page.address = id === 'melon' ? 'https://ticket.melon.com/performance' : id === 'nol' ? 'https://nol.yanolja.com/ticket/products/26013995' : 'https://ticket.yes24.com/performance';
+  page.address = id === 'melon' ? 'https://ticket.melon.com/performance' : id === 'nol' ? 'https://nol.yanolja.com/ticket/products/26013995' : id === 'sejong' ? 'https://www.sejongpac.or.kr/' : 'https://ticket.yes24.com/performance';
   page.url = () => page.address;
   page.frames = () => [frame];
   page.isClosed = () => state.closed;
@@ -82,11 +82,11 @@ test('미선택 NOL 게이트가 저장돼 있어도 멜론 실행은 멜론 단
   config.urls.nol = 'https://tickets.interpark.com/gates/ticket/26014431';
   await runner.start(config);
   await runner.task;
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
   assert.equal(runner.state.jobs.nol, undefined);
   assert.equal(runner.config.urls.nol, undefined);
   assert.ok(checks.every(check => check.id === 'melon'));
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry']);
 });
 
 test('보안인증 창을 표시하고 인증 전 재개는 다시 대기하며 완료 후 같은 창에서 이어간다', async () => {
@@ -105,26 +105,26 @@ test('보안인증 창을 표시하고 인증 전 재개는 다시 대기하며 
   state.signals = {};
   await runner.resume('melon', { runId: runner.state.runId, phase: 'date' });
   await runner.task;
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
   assert.equal(runner.state.jobs.melon.blockedBy, null);
   assert.equal(state.created, 1);
   assert.equal(state.loads, 1);
-  assert.deepEqual(state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
+  assert.deepEqual(state.clicks, ['#date', '#time', '#entry']);
 });
 
 test('예매 진입 후 로그인 화면으로 돌아오면 예매하기부터 다시 이어갈 수 있다', async () => {
-  const { runner, fixtures } = setup();
-  const { state, page } = fixtures.melon;
-  state.onClick = selector => { if (selector === '#entry') page.address = 'https://accounts.melon.com/login/login.htm'; };
-  await runner.start(configFor());
+  const { runner, fixtures } = setup(['yes24']);
+  const { state, page } = fixtures.yes24;
+  state.onClick = selector => { if (selector === '#entry') page.address = 'https://www.yes24.com/Mall/Member/Login.aspx'; };
+  await runner.start(configFor(['yes24']));
   await runner.task;
-  assert.equal(runner.state.jobs.melon.blockedBy, 'login');
-  assert.deepEqual(runner.state.jobs.melon.resumeSteps, ['entry', 'zone']);
+  assert.equal(runner.state.jobs.yes24.blockedBy, 'login');
+  assert.deepEqual(runner.state.jobs.yes24.resumeSteps, ['entry', 'zone']);
   state.onClick = null;
-  page.address = configFor().urls.melon;
-  await runner.resume('melon', { runId: runner.state.runId, phase: 'entry' });
+  page.address = configFor(['yes24']).urls.yes24;
+  await runner.resume('yes24', { runId: runner.state.runId, phase: 'entry' });
   await runner.task;
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.yes24.status, 'selected');
   assert.equal(state.loads, 1);
   assert.deepEqual(state.clicks, ['#date', '#time', '#entry', '#entry', '#zone', '#seat']);
 });
@@ -146,9 +146,9 @@ test('요소가 늦게 나타나도 로딩을 기다려 선택하고 성공 상�
   fixtures.melon.state.delay['#date'] = 2;
   await runner.start(configFor());
   await runner.task;
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
-  assert.equal(runner.state.jobs.melon.status, 'selected');
-  assert.equal(runner.state.status, 'review');
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry']);
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
+  assert.equal(runner.state.status, 'clicked');
   assert.ok(checks.every(check => check.options.fresh));
 });
 
@@ -164,7 +164,7 @@ test('인증 후 같은 예매창에서 사용자가 지정한 다음 단계부�
   fixtures.melon.state.signals = {};
   await runner.resume('melon', { runId: runner.state.runId, phase: 'time' });
   await runner.task;
-  assert.deepEqual(fixtures.melon.state.clicks, ['#time', '#entry', '#zone', '#seat']);
+  assert.deepEqual(fixtures.melon.state.clicks, ['#time', '#entry']);
   assert.equal(fixtures.melon.state.created, 1);
   assert.equal(fixtures.melon.state.loads, 1);
 });
@@ -196,8 +196,8 @@ test('직접 지정한 선택자가 없으면 다른 기본 버튼을 임의로 
 });
 
 test('다중 티켓처가 동시에 좌석을 찾더라도 한 곳에서만 클릭한다', async () => {
-  const { runner, fixtures } = setup(['melon', 'yes24']);
-  await runner.start(configFor(['melon', 'yes24']));
+  const { runner, fixtures } = setup(['sejong', 'yes24']);
+  await runner.start(configFor(['sejong', 'yes24']));
   await runner.task;
   const clicked = Object.values(fixtures).flatMap(f => f.state.clicks).filter(selector => selector === '#seat');
   assert.equal(clicked.length, 1);
@@ -205,45 +205,45 @@ test('다중 티켓처가 동시에 좌석을 찾더라도 한 곳에서만 클�
 });
 
 test('좌석 클릭 결과가 불확실하면 이어가기를 막고 현재 선택을 직접 확인하게 한다', async () => {
-  const { runner, fixtures } = setup();
-  fixtures.melon.state.seatFailure = true;
-  await runner.start(configFor());
+  const { runner, fixtures } = setup(['yes24']);
+  fixtures.yes24.state.seatFailure = true;
+  await runner.start(configFor(['yes24']));
   await runner.task;
   assert.equal(runner.state.status, 'review');
-  assert.equal(runner.state.jobs.melon.canResume, false);
-  assert.equal(fixtures.melon.state.clicks.filter(s => s === '#seat').length, 1);
-  await assert.rejects(runner.resume('melon', { runId: runner.state.runId, phase: 'zone' }), /이어갈/);
+  assert.equal(runner.state.jobs.yes24.canResume, false);
+  assert.equal(fixtures.yes24.state.clicks.filter(s => s === '#seat').length, 1);
+  await assert.rejects(runner.resume('yes24', { runId: runner.state.runId, phase: 'zone' }), /이어갈/);
 });
 
 test('읽은 좌석의 위치가 바뀌면 다른 좌석을 클릭하지 않는다', async () => {
-  const { runner, fixtures } = setup();
-  fixtures.melon.state.replacement = seatData(9);
-  await runner.start(configFor());
+  const { runner, fixtures } = setup(['yes24']);
+  fixtures.yes24.state.replacement = seatData(9);
+  await runner.start(configFor(['yes24']));
   await runner.task;
-  assert.equal(fixtures.melon.state.clicks.includes('#seat'), false);
-  assert.match(runner.state.jobs.melon.message, /변경/);
+  assert.equal(fixtures.yes24.state.clicks.includes('#seat'), false);
+  assert.match(runner.state.jobs.yes24.message, /변경/);
 });
 
 test('첫 좌석 클릭 후 중지하면 두 번째 좌석을 클릭하지 않는다', async () => {
-  const { runner, fixtures } = setup();
-  fixtures.melon.state.seats.push(seatData(2));
-  fixtures.melon.state.afterSeat = () => runner.stop();
-  await runner.start({ ...configFor(), quantity: 2 });
+  const { runner, fixtures } = setup(['yes24']);
+  fixtures.yes24.state.seats.push(seatData(2));
+  fixtures.yes24.state.afterSeat = () => runner.stop();
+  await runner.start({ ...configFor(['yes24']), quantity: 2 });
   await runner.task;
-  assert.equal(fixtures.melon.state.clicks.filter(s => s === '#seat').length, 1);
+  assert.equal(fixtures.yes24.state.clicks.filter(s => s === '#seat').length, 1);
   assert.equal(runner.state.status, 'stopped');
 });
 
 test('중복된 좌석 표시는 선택 범위 오류로 멈춘다', async () => {
-  const { runner, fixtures } = setup();
-  fixtures.melon.state.seats.push(seatData());
-  await runner.start(configFor());
+  const { runner, fixtures } = setup(['yes24']);
+  fixtures.yes24.state.seats.push(seatData());
+  await runner.start(configFor(['yes24']));
   await runner.task;
-  assert.equal(fixtures.melon.state.clicks.includes('#seat'), false);
-  assert.match(runner.state.jobs.melon.message, /여러 개/);
+  assert.equal(fixtures.yes24.state.clicks.includes('#seat'), false);
+  assert.match(runner.state.jobs.yes24.message, /여러 개/);
 });
 
-test('예매 팝업이 열리면 원래 상세 페이지의 같은 버튼과 중복 판정하지 않는다', async () => {
+test('멜론 예매 팝업을 앞으로 가져와 사용자가 직접 진행하게 한다', async () => {
   const { runner, fixtures } = setup();
   const popup = fixture();
   popup.page.address = 'https://ticket.melon.com/reservation/';
@@ -251,8 +251,10 @@ test('예매 팝업이 열리면 원래 상세 페이지의 같은 버튼과 중
   await runner.start(configFor());
   await runner.task;
   assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry']);
-  assert.deepEqual(popup.state.clicks, ['#zone', '#seat']);
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.deepEqual(popup.state.clicks, []);
+  assert.equal(popup.state.focused, 1);
+  assert.equal(runner.state.winner, null);
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
 });
 
 test('샤롯데 TicketLINK 키 오류 팝업을 닫고 원문 페이지에서 예매하기부터 재개한다', async () => {
@@ -276,35 +278,35 @@ test('샤롯데 TicketLINK 키 오류 팝업을 닫고 원문 페이지에서 �
 });
 
 test('숨겨진 예매 iframe의 버튼과 좌석을 선택하지 않는다', async () => {
-  const { runner, fixtures } = setup();
-  const hidden = fixture();
-  hidden.frame.parentFrame = () => fixtures.melon.frame;
+  const { runner, fixtures } = setup(['yes24']);
+  const hidden = fixture('yes24');
+  hidden.frame.parentFrame = () => fixtures.yes24.frame;
   hidden.frame.frameElement = async () => ({ isVisible: async () => false });
-  fixtures.melon.page.frames = () => [fixtures.melon.frame, hidden.frame];
-  await runner.start(configFor());
+  fixtures.yes24.page.frames = () => [fixtures.yes24.frame, hidden.frame];
+  await runner.start(configFor(['yes24']));
   await runner.task;
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.yes24.status, 'selected');
   assert.deepEqual(hidden.state.queries, []);
 });
 
 test('마지막 좌석 클릭 직후 중지한 실행을 성공으로 덮어쓰지 않는다', async () => {
-  const { runner, fixtures } = setup();
+  const { runner, fixtures } = setup(['yes24']);
   const events = [];
   runner.emit = event => events.push(event);
-  fixtures.melon.state.afterSeat = () => runner.stop();
-  await runner.start(configFor());
+  fixtures.yes24.state.afterSeat = () => runner.stop();
+  await runner.start(configFor(['yes24']));
   await runner.task;
   assert.equal(runner.state.status, 'stopped');
-  assert.equal(runner.state.jobs.melon.status, 'stopped');
+  assert.equal(runner.state.jobs.yes24.status, 'stopped');
   assert.equal(events.some(event => event.status === 'selected'), false);
 });
 
 test('예상한 매수보다 더 많은 좌석이 선택되면 성공 대신 직접 확인을 요청한다', async () => {
-  const { runner, fixtures } = setup();
-  fixtures.melon.state.afterSeat = () => fixtures.melon.state.seats.push({ ...seatData(9), selected: true });
-  await runner.start(configFor());
+  const { runner, fixtures } = setup(['yes24']);
+  fixtures.yes24.state.afterSeat = () => fixtures.yes24.state.seats.push({ ...seatData(9), selected: true });
+  await runner.start(configFor(['yes24']));
   await runner.task;
-  assert.equal(runner.state.jobs.melon.status, 'review');
+  assert.equal(runner.state.jobs.yes24.status, 'review');
 });
 
 test('예약 대기 중지 시 티켓처 작업도 대기 상태에서 벗어난다', async () => {
@@ -328,7 +330,7 @@ test('예약 실행은 공연 페이지에서 날짜와 회차를 미리 선택�
   assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time']);
   assert.equal(fixtures.melon.state.loads, 1);
   await runner.task;
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry']);
   assert.equal(fixtures.melon.state.loads, 1);
 });
 
@@ -366,7 +368,7 @@ test('미리 선택할 수 없던 회차는 오픈 시각에 공연 페이지만
   assert.equal(fixtures.melon.state.loads, 1);
   await runner.task;
   assert.equal(fixtures.melon.state.loads, 2);
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry']);
 });
 
 async function prepareOpening(customize) {
@@ -392,8 +394,8 @@ test('오픈이 두 번 늦어도 정각 전 갱신 없이 기다리고 열린 �
   assert.equal(fixtures.melon.state.loads, 4);
   assert.ok(loadsAt.slice(1).every(time => time >= at));
   assert.ok(loadsAt.slice(2).every((time, index) => time - loadsAt[index + 1] >= 60));
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#zone', '#seat']);
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry']);
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
 });
 
 test('날짜만 미리 선택한 경우 갱신 후 날짜부터 다시 선택한다', async () => {
@@ -402,7 +404,7 @@ test('날짜만 미리 선택한 경우 갱신 후 날짜부터 다시 선택한
     fixtures.melon.state.onGoto = loads => { if (loads === 2) fixtures.melon.state.missing.delete('#time'); };
   });
   await runner.task;
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#date', '#time', '#entry', '#zone', '#seat']);
+  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#date', '#time', '#entry']);
 });
 
 test('예약 정각에 화면이 자체 전환되면 새로고침 없이 진행한다', async () => {
@@ -413,7 +415,7 @@ test('예약 정각에 화면이 자체 전환되면 새로고침 없이 진행�
   });
   await runner.task;
   assert.equal(fixtures.melon.state.loads, 1);
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
 });
 
 test('오픈 재탐색은 횟수 제한 후 이어가기 상태로 멈춘다', async () => {
@@ -430,7 +432,7 @@ test('오픈 재탐색은 횟수 제한 후 이어가기 상태로 멈춘다', a
   await runner.resume('melon', { runId: runner.state.runId, phase: 'date' });
   await runner.task;
   assert.equal(fixtures.melon.state.loads, 3);
-  assert.equal(runner.state.jobs.melon.status, 'selected');
+  assert.equal(runner.state.jobs.melon.status, 'clicked');
 });
 
 test('오픈 갱신 도중 중지하면 추가 갱신과 클릭을 하지 않는다', async () => {
@@ -464,7 +466,8 @@ test('예매 버튼 클릭 후 응답을 잃어도 재클릭하거나 갱신하�
   await runner.task;
   assert.equal(fixtures.melon.state.loads, 1);
   assert.equal(fixtures.melon.state.clicks.filter(s => s === '#entry').length, 1);
-  assert.equal(runner.state.status, 'waiting');
+  assert.equal(runner.state.status, 'attention');
+  assert.equal(runner.state.jobs.melon.canResume, false);
 });
 
 test('같은 탭이 다른 멜론 주소로 이동해도 공연 페이지로 되돌리지 않는다', async () => {
@@ -506,24 +509,41 @@ test('공연 페이지 응답 오류를 클릭 시도 전에 알리고 같은 �
 });
 
 test('이미 선택한 좌석이 있으면 구역 전환으로 지우지 않고 직접 확인을 요청한다', async () => {
-  const { runner, fixtures } = setup();
-  fixtures.melon.state.seats[0].selected = true;
-  fixtures.melon.state.onClick = selector => { if (selector === '#zone') fixtures.melon.state.seats[0].selected = false; };
-  await runner.start(configFor());
+  const { runner, fixtures } = setup(['yes24']);
+  fixtures.yes24.state.seats[0].selected = true;
+  fixtures.yes24.state.onClick = selector => { if (selector === '#zone') fixtures.yes24.state.seats[0].selected = false; };
+  await runner.start(configFor(['yes24']));
   await runner.task;
-  assert.equal(fixtures.melon.state.clicks.includes('#zone'), false);
-  assert.equal(fixtures.melon.state.clicks.includes('#seat'), false);
-  assert.equal(fixtures.melon.state.seats[0].selected, true);
-  assert.equal(runner.state.jobs.melon.status, 'review');
+  assert.equal(fixtures.yes24.state.clicks.includes('#zone'), false);
+  assert.equal(fixtures.yes24.state.clicks.includes('#seat'), false);
+  assert.equal(fixtures.yes24.state.seats[0].selected, true);
+  assert.equal(runner.state.jobs.yes24.status, 'review');
 });
 
 test('조건에 맞는 좌석이 이미 보이면 기본 구역 버튼 검색 대기를 생략한다', async () => {
-  const { runner, fixtures } = setup();
-  const config = configFor();
-  config.profiles.melon.zone = '';
+  const { runner, fixtures } = setup(['yes24']);
+  const config = configFor(['yes24']);
+  config.profiles.yes24.zone = '';
   await runner.start(config);
   await runner.task;
-  assert.equal(runner.state.jobs.melon.status, 'selected');
-  assert.deepEqual(fixtures.melon.state.clicks, ['#date', '#time', '#entry', '#seat']);
-  assert.equal(fixtures.melon.state.queries.some(selector => selector.startsWith('role=') || selector.startsWith('[data-zone=')), false);
+  assert.equal(runner.state.jobs.yes24.status, 'selected');
+  assert.deepEqual(fixtures.yes24.state.clicks, ['#date', '#time', '#entry', '#seat']);
+  assert.equal(fixtures.yes24.state.queries.some(selector => selector.startsWith('role=') || selector.startsWith('[data-zone=')), false);
+});
+
+test('좌석을 읽은 직후 대기열이 뜨면 클릭 없이 같은 단계에서 이어갈 수 있다', async () => {
+  const { runner, fixtures } = setup(['yes24']);
+  const { state } = fixtures.yes24;
+  const waitForSeats = runner.waitForSeats.bind(runner);
+  runner.waitForSeats = async (...args) => {
+    const seats = await waitForSeats(...args);
+    state.signals = { queueVisible: true };
+    return seats;
+  };
+  await runner.start(configFor(['yes24']));
+  await runner.task;
+  assert.equal(runner.state.winner, null);
+  assert.equal(runner.state.jobs.yes24.blockedBy, 'waiting-room');
+  assert.deepEqual(runner.state.jobs.yes24.resumeSteps, ['zone']);
+  assert.deepEqual(state.clicks, ['#date', '#time', '#entry', '#zone']);
 });
